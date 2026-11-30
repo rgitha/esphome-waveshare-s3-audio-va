@@ -33,7 +33,8 @@ static constexpr size_t MIC_HIGH_BYTES = MIC_RATE * 64 / 1000 * sizeof(int16_t);
 static constexpr uint32_t MIC_WINDOW_MS = 1000;
 static constexpr uint32_t MIC_FIX_MS = 250;
 static constexpr size_t IN16_MAX = 128;  // 16 kHz samples per tick (8 ms)
-static constexpr uint32_t SOUND_HOLD_MS = 500;  // PC audio silent this long: playback ended
+static constexpr uint32_t SOUND_HOLD_MS = 2000;  // PC audio silent this long: playback ended
+// (short gaps between sounds, e.g. Windows between system sounds, are not an end)
 static constexpr int16_t SOUND_LEVEL = 8;       // |sample| above this counts as sound
 static constexpr double DRIFT_LIMIT = 0.002;    // ignore clock offsets beyond 2000 ppm
 
@@ -416,11 +417,11 @@ void UsbAudio::loop() {
   const bool active = spk_open && last != 0 && now - last < SOUND_HOLD_MS;
   if (active && !this->playing_) {
     this->playing_ = true;
-    ESP_LOGI(TAG, "PC playback started");
+    ESP_LOGD(TAG, "PC playback started");
     this->playback_start_trigger_.trigger();
   } else if (!active && this->playing_) {
     this->playing_ = false;
-    ESP_LOGI(TAG, "PC playback ended");
+    ESP_LOGD(TAG, "PC playback ended");
     this->playback_end_trigger_.trigger();
   }
 

@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.11.30.4"
+  fw_version: "2026.11.30.5"
 
   # ---- Tunables -------------------------------------------------------------
 

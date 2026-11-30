@@ -4,6 +4,10 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.11.30
 
+- **.5** USB audio: PC playback counts as ended only after 2 s of silence (was 0.5 s;
+  short gaps between sounds flipped it every few seconds, re-running the music boost and
+  adaptive volume's check), and its start/end lines are at debug level. Branches intercom
+  and usb-audio merged into main with this version.
 - **.4** (TEST, branch merge-test) PC audio over USB in a call: 20 dB down while placing
   or ringing, silent once connected (back after the call). Internal RAM with USB: the
   mixer's task stack in PSRAM (the mixer runs all the time while a PC is connected: 4 KB),
