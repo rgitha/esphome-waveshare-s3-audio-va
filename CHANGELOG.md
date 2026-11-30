@@ -4,6 +4,11 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.11.30
 
+- **.3** Branches intercom and usb-audio merged into main: the intercom (calls between
+  satellites, Home Assistant automation in home-assistant/) and USB audio are in the
+  production firmware. During a call (ringing included) PC audio over USB is 20 dB down
+  and the PC's microphone gets silence; no music boost for PC audio in a call. The unused
+  Tater wake word models are removed. "TEST" markers removed from the YAML.
 - **.2** (TEST, branch intercom) The "RAM in call" log every 10 s is removed (calls now
   keep about 15 KB of DMA-capable RAM free); the RAM line at each call stage and the
   allocation-failure warning stay.
@@ -38,6 +43,8 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.11.28
 
+- **.1** (TEST, branch usb-audio) USB microphone +12 dB (gain_factor 4 on the USB stream
+  only; the PC's level slider applies on top).
 - **.1** (TEST, branch intercom) Call microphone +12 dB (gain_factor 4 on the call's
   stream only; wake words and the assistant unchanged).
 
@@ -138,6 +145,17 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.11.23
 
+- **.6** (TEST, branch usb-audio) PC clock measured from the USB frame number (one per PC
+  millisecond) against the board's time, summed since the PC connected: lost packets no
+  longer bias it, and playback starts and stops no longer restart it. Stats: lost
+  packets, and a second line with the PC's volume and mute requests (and unsupported
+  ones, with the last one's details) and the current speaker and microphone levels.
+- **.5** (TEST, branch usb-audio) Microphone level and mute from the PC (-20..+12 dB,
+  0 dB at start): Windows' slider is applied on the board instead of Windows' own steep
+  software volume. PC clock estimate restarts after gaps in playback. Board -> PC clock
+  following on the buffer's 1 s average (fewer, rarer fixes; the clicks). Adaptive
+  volume: PC audio playing counts as sound (room estimate holds, a reply over it is not
+  counted). (.4: production, branch main.)
 - **.4** Decoder task stacks of the audio_file and audio_http media sources in PSRAM
   (internal RAM: on the USB test branch a reply failed to start without it). On-board
   clock chip (PCF85063) in use: it sets the device's time at boot, before Wi-Fi and Home
@@ -147,6 +165,32 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
   kept); stack fork rgitha-prod d71691d (one "Output gain" line) and adaptive_volume
   v0.4.5 faa22f4 (one line per reply, details at VERBOSE). (.1-.3: USB audio test
   builds, branch usb-audio.)
+- **.3** (TEST, branch usb-audio) As .2, build fix: the device layer folder is now
+  components/usb_audio/usb_uac1 (ESP-IDF could not resolve the component by name).
+- **.2** (TEST, branch usb-audio) USB audio as UAC 1.0 (driver built in on Windows 7 and
+  later, Linux, macOS): Espressif's usb_device_uac (UAC 2.0 only) replaced by our own
+  device layer on espressif/tinyusb 0.21.0~6 (components/usb_audio/usb_uac1). One USB task
+  (stack in PSRAM, priority 18) reads TinyUSB's 8 ms FIFOs, instead of a 1 ms buffer
+  overwritten when a task is late. PC clock followed by dropping or repeating one frame
+  now and then (both directions). Board follows the PC volume slider (-40..0 dB) and
+  mute. Logs connect, disconnect, stream open/close and PC volume.
+- **.1** (TEST, branch usb-audio) Decoder task stacks of the audio_file and audio_http
+  media sources in PSRAM (the TTS reply failed to start: out of internal RAM). USB input
+  ducked with the media input (voice commands, announcements, timer ringing). USB audio
+  tasks at priority 15 (was 5).
+
+## 2026.11.22
+
+- **.2** (TEST, branch usb-audio) As .1, with the component log cleanups: stack fork
+  rgitha-prod d71691d (one "Output gain" line) and adaptive_volume v0.4.5 faa22f4 (one
+  line per reply; details at VERBOSE).
+- **.1** (TEST, branch usb-audio) USB audio: the board as a USB Audio Class device,
+  both directions (component usb_audio on Espressif usb_device_uac): PC -> board 48 kHz
+  stereo mixed to mono into a new mixer input (music boost while it plays); board -> PC
+  the AFE output as a 48 kHz mono microphone. Starts 10 s after boot only with 16 KB of
+  internal RAM free; logs the RAM it took. Serial logging off (the USB port is the audio
+  device). Log cleanup: wake word comparison lines, CPU per-task table and LED debug
+  lines removed (CPU load sensors kept).
 
 ## 2026.11.20
 

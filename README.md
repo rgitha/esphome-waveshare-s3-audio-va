@@ -7,9 +7,11 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 | `esphome-va-1.yaml` | The device configuration |
 | `CHANGELOG.md` | Firmware version history |
 | `sounds/` | Chimes made by `make_chimes.py`, and Voice PE sounds |
-| `models/` | The "Stop" wake word model |
+| `models/` | The "Stop" and "hangup nabu" wake word models |
 | `components/voice_assistant/` | ESPHome's voice_assistant with the wake-word pre-roll and STT stream selection |
 | `components/micro_wake_word/` | ESPHome's micro_wake_word allowing several instances (wake word on each BSS stream) |
+| `components/usb_audio/` | The board as a USB audio device (speaker and microphone for a PC) |
+| `home-assistant/` | The Home Assistant automation for the intercom |
 | `patches/` | The changes in both copies as patches against ESPHome (`BASE`), and `regen.sh` |
 
 The YAML needs ESPHome 2026.10 or later and a `secrets.yaml` with `wifi_ssid`,
@@ -42,7 +44,7 @@ single-mic front end for comparison tests.
 is a digital trim after the AFE, +15 dB by default: speech at arm's length to
 2 m reaches about -27 dBFS. The wake word and voice assistant gain factors stay
 at 1; the trim already sets the level for both. The call adds +18 dB on its
-own stream (33 dB in all). Espressif's AGC is not used: its "adaptive" part is a slow
+own stream (33 dB in all), USB audio +12 dB on its own. Espressif's AGC is not used: its "adaptive" part is a slow
 pre-adjustment that mainly turns down loud input and does little to lift quiet talk
 (about 23-27 dB at any talking level in a test), and calls stuttered while it ran.
 
@@ -103,6 +105,25 @@ gets the "Announcement boost" (HA, 0..12 dB in 3 dB steps, default +12). The boo
 mixer (stack fork, `set_output_boost_db()`): total = media player volume +
 adaptive reduction + boost, capped at 0 dBFS, so near full volume a boost has
 less effect. Independent of adaptive volume. Replies, chimes and timers get none.
+
+**Intercom.** Calls between satellites, board to board, with
+[esphome-voip-stack](https://github.com/n-IA-hane/esphome-voip-stack) (SIP and RTP,
+16 kHz). Paste `home-assistant/intercom-automation.yaml` into a Home Assistant
+automation (its header explains the setup), then say "Okay Nabu, call VA2" (also
+"ring", "phone"; the names come from the device names, more in the "Intercom names"
+helper). The called board rings; it answers with the wake word, or at once with
+"Intercom auto answer" (on by default), and "Stop" declines. "Hang up nabu" or Key2
+ends a call. During a call there is no assistant: announcements wait (up to 3), a
+finished timer rings after the call, music pauses, and only "hang up nabu" listens.
+A call that does not connect or is lost is announced by Home Assistant.
+
+**USB audio.** The USB-C port makes the board a USB speaker and microphone for a PC
+(USB Audio Class 1.0, no driver). PC sound plays through the board's speaker with the
+same echo cancellation as replies and music, following the PC's volume and mute; the
+PC gets the board's echo-cancelled microphone. During an intercom call the PC sound is
+20 dB quieter and the PC's microphone gets silence. The port is no longer a serial
+console: logs and updates go over Wi-Fi (to recover a board, hold BOOT while plugging
+it in).
 
 **Sendspin.** Synchronized multi-room audio as on Voice PE. The ES8311 output
 delay is unknown, so the Sendspin static delay is adjustable from the server.

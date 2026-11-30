@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.11.30.2"
+  fw_version: "2026.11.30.3"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -127,7 +127,7 @@ esphome:
   comment: "AFE dual-mic, ${fw_version}"
   min_version: 2026.10.0 # esphome-audio-stack requirement (also covers channel_colors)
   on_boot:
-    # TEST (intercom, diagnostic): note every failed heap allocation (size, capabilities);
+    # Diagnostic (intercom): note every failed heap allocation (size, capabilities);
     # logged from the main loop (interval below), only when one happened
     - priority: 1000
       then:
@@ -178,7 +178,7 @@ esp32:
       CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64: "y"
       # Bounded Wi-Fi buffering (intercom board profile): media/TTS ingress sees
       # backpressure before the audio sink saturates.
-      # TEST (intercom): less DMA-capable internal RAM for Wi-Fi (a call ran it low):
+      # Intercom: less DMA-capable internal RAM for Wi-Fi (a call ran it low):
       # static RX buffers 10 -> 6 (~1.6 KB each, fixed at Wi-Fi start: ~6.4 KB more
       # free), the RX aggregation window to match (16 -> 6, ESP-IDF: buffers >= window;
       # lower peak download speed, e.g. OTA), and the send queue capped at 8 (32: in a
@@ -218,7 +218,7 @@ wifi:
   on_connect:
     - lambda: id(improv_ble_in_progress) = false;
     - script.execute: control_leds
-    - component.update: intercom_endpoint  # TEST (intercom): a new address
+    - component.update: intercom_endpoint  # Intercom: a new address
   on_disconnect:
     - script.execute: control_leds
 
@@ -231,16 +231,18 @@ debug:
   update_interval: 30s
 
 logger:
+  # The USB port is the USB audio device: no serial logging (logs over Wi-Fi)
+  baud_rate: 0
 
 api:
   id: api_id
-  # TEST (intercom): voip_stack registers its own actions (start_call(dest),
+  # Intercom: voip_stack registers its own actions (start_call(dest),
   # hangup_call, answer_call, decline_call, ...) for Home Assistant
   custom_services: true
   actions:
-    # TEST (intercom): the other side of the call muted or unmuted its microphone (sent
+    # Intercom: the other side of the call muted or unmuted its microphone (sent
     # by the intercom automation): LEDs show it
-    # TEST (intercom): call a contact once the current voice command (its spoken reply
+    # Intercom: call a contact once the current voice command (its spoken reply
     # included) has finished: the reply's download and playback do not overlap the
     # call setup (sent by the intercom automation)
     - action: intercom_call
@@ -656,7 +658,7 @@ light:
               default: live(scene, ms_since(now, live0), out);
             }
 
-            // TEST (intercom), call mode, the pilot at the ring's level over whatever the ring
+            // Intercom, call mode, the pilot at the ring's level over whatever the ring
             // shows: amber = microphone muted, warm white = something waiting for the end of
             // the call (timer, announcements); both: alternating every second
             if (!id(phone).is_idle()) {
@@ -698,8 +700,8 @@ external_components:
   # and micro_wake_word from ESPHome 2026.10.2, patched for several instances (wake
   # word on each BSS stream), task_core pinning, ring_buffer_duration and diagnostics
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
-    components: [voice_assistant, micro_wake_word]
-  # TEST (intercom): n-IA-hane's VoIP Stack (SIP calls, RTP audio, board to board),
+    components: [voice_assistant, micro_wake_word, usb_audio]
+  # Intercom: n-IA-hane's VoIP Stack (SIP calls, RTP audio, board to board),
   # v2026.11.0, pinned by commit
   - source: github://n-IA-hane/esphome-voip-stack@7722bcf45765ab55e35307846c1b26e2c4ec413e
     components: [voip_stack]
@@ -795,19 +797,21 @@ adaptive_volume:
   idle: |-
     return id(voice_assistant_phase) == ${voice_assist_idle_phase_id} &&
            id(external_media_player).state == media_player::MEDIA_PLAYER_STATE_IDLE &&
-           !id(timer_ringing).state && !id(mic_is_muted) && id(phone).is_idle();  // TEST (intercom): a call is sound
+           !id(timer_ringing).state && !id(mic_is_muted) && id(phone).is_idle() &&  // a call is sound
+           !id(usb).is_playing();  // PC audio over USB is sound
   # A spoken reply to a voice command is playing
   reply: |-
     return id(va_run_active) && id(voice_assistant_phase) == ${voice_assist_replying_phase_id} &&
            id(external_media_player).state == media_player::MEDIA_PLAYER_STATE_ANNOUNCING;
   # Output muted or amplifier off: a reply measured now is not counted
-  # Not counted: muted, amplifier off, or music playing under the reply (the mix
-  # with ducked music does not give a clean reply level)
+  # Not counted: muted, amplifier off, or music or PC audio playing under the reply (the
+  # mix with ducked music does not give a clean reply level)
   blocked: |-
     return id(external_media_player).is_muted() || id(mic_is_muted) || !id(amp_enable_8).state ||
            id(http_media_source).get_state() == media_source::MediaSourceState::PLAYING ||
            id(sendspin_media_source).get_state() == media_source::MediaSourceState::PLAYING ||
-           !id(phone).is_idle();  // TEST (intercom): a reply during a call is not counted
+           id(usb).is_playing() ||
+           !id(phone).is_idle();  // a reply during a call is not counted
   speaker_level_nominal: -30   # (S_k diagnostic only in path mode)
   # Path mode: S = path gain (speaker reference -> mic, cross-correlation) + the
   # analogue gain (room noise follows the analogue gain, the path gain does not)
@@ -879,8 +883,11 @@ speaker:
         timeout: never
       - id: media_mixing_input
         timeout: never
-      # TEST (intercom): the other side of a call (16 kHz, resampled to 48 kHz)
+      # Intercom: the other side of a call (16 kHz, resampled to 48 kHz)
       - id: call_mixing_input
+        timeout: never
+      # PC playback over USB (48 kHz mono after the down-mix)
+      - id: usb_mixing_input
         timeout: never
 
   # Virtual speakers to resample each pipelines' audio, if necessary, as the mixer speaker requires the same sample rate
@@ -900,11 +907,11 @@ speaker:
     bits_per_sample: 16  # stated: voip_stack reads the format from its speaker
     task_stack_in_psram: true
 
-# TEST (intercom): calls between the satellites, board to board (SIP over UDP, RTP
+# Intercom: calls between the satellites, board to board (SIP over UDP, RTP
 # with 16 kHz 16-bit mono PCM). Sends the AFE output (echo-cancelled); the other side
 # plays through its own mixer input. Started by voice through Home Assistant
-# ("call <name>" -> start_call), answered with the wake word, declined with "Stop",
-# ended by voice ("hang up", "end the call" -> hangup_call) or Key2.
+# ("call <name>" -> start_call), answered with the wake word (or at once with "Intercom
+# auto answer"), declined or cancelled with "Stop", ended with "hang up nabu" or Key2.
 voip_stack:
   id: phone
   transport: udp
@@ -915,7 +922,7 @@ voip_stack:
     microphone: afe_mic
     bits_per_sample: 16
     channels: [0]
-    # TEST: +18 dB on the call only, after the Mic Gain trim (+15): 33 dB in all.
+    # +18 dB on the call only, after the Mic Gain trim (+15): 33 dB in all.
     # Clamps at full scale (no limiter).
     gain_factor: 8
   speaker: call_resampling_speaker
@@ -1118,6 +1125,10 @@ media_player:
           id: call_mixing_input
           decibel_reduction: 10
           duration: 0.0s
+      - mixer_speaker.apply_ducking:
+          id: usb_mixing_input
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
+          duration: 0.0s
       # The TTS reply has started playing: replying LEDs now
       - if:
           condition:
@@ -1146,6 +1157,10 @@ media_player:
                 id: call_mixing_input
                 decibel_reduction: 0
                 duration: 1.0s
+            - mixer_speaker.apply_ducking:
+                id: usb_mixing_input
+                decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+                duration: 1.0s
     on_mute:
       - delay: 100ms  # Debounce
       - script.execute: control_leds_volume_changed
@@ -1159,6 +1174,37 @@ media_player:
           then:
             - delay: 100ms  # Debounce
             - script.execute: control_leds_volume_changed
+
+# The board as a USB Audio Class 1.0 device, both directions (no driver needed on
+# Windows 7 and later, Linux, macOS).
+# PC -> board: 48 kHz stereo, mixed to mono, into the mixer (same output gain and
+# echo-cancellation reference as replies and music; music boost while it plays). The
+# board follows the PC's volume slider (volume_min .. 0 dB) and mute.
+# Board -> PC: the AFE output (echo-cancelled, 16 kHz), as a 48 kHz mono microphone,
+# following the PC's microphone level (mic_volume_min .. mic_volume_max dB) and mute.
+# During an intercom call (ringing included) the PC audio is 20 dB down and the PC gets
+# silence from the microphone (call_mode_start / call_mode_end).
+# Starts 10 s after boot, only with 12 KB of internal RAM free; logs the RAM it took.
+usb_audio:
+  id: usb
+  microphone:
+    microphone: afe_mic
+    # +12 dB for USB only (AFE output); the PC's level slider (-20 .. +12 dB) applies on top
+    gain_factor: 4
+  speaker: usb_mixing_input
+  product_name: "${friendly}"
+  start_delay: 10s
+  min_free_internal: 12000
+  task_core: 0
+  task_priority: 18          # above the AFE and wake word tasks, below the audio stack (19)
+  task_stack_in_psram: true
+  volume_min: -40            # PC volume slider range: -40 .. 0 dB
+  mic_volume_min: -20        # PC microphone level slider range: -20 .. +12 dB (0 dB at start)
+  mic_volume_max: 12
+  on_playback_start:
+    - script.execute: update_boost
+  on_playback_end:
+    - script.execute: update_boost
 
 micro_wake_word:
   # One instance per separated (BSS) stream, each with all models, plus one on the
@@ -1191,7 +1237,7 @@ micro_wake_word:
         id: stop
         internal: true
         probability_cutoff: 0.75 # model default 0.50 false-triggered on residual TTS echo
-      # TEST (intercom): "hangup nabu" ends a connected call; the only wake word on during
+      # Intercom: "hangup nabu" ends a connected call; the only wake word on during
       # it (models/NOTICE.md). Last in the list of mww and mww_b (the 1 s sync matches by position).
       - model: ${repo_url}/models/hangup_nabu.json
         id: hangup
@@ -1229,7 +1275,7 @@ micro_wake_word:
         id: stop_b
         internal: true
         probability_cutoff: 0.75 # model default 0.50 false-triggered on residual TTS echo
-      # TEST (intercom): "hangup nabu" ends a connected call; the only wake word on during
+      # Intercom: "hangup nabu" ends a connected call; the only wake word on during
       # it (models/NOTICE.md). Last in the list of mww and mww_b (the 1 s sync matches by position).
       - model: ${repo_url}/models/hangup_nabu.json
         id: hangup_b
@@ -1281,7 +1327,7 @@ micro_wake_word:
 
 voice_assistant:
   id: va
-  # TEST (intercom): announcements during a call are held (up to 3, the oldest dropped)
+  # Intercom: announcements during a call are held (up to 3, the oldest dropped)
   # and played when the call ends (set_hold_announcements, local voice_assistant copy)
   held_announcements_max: 3
   on_announcement_held:
@@ -1396,6 +1442,10 @@ voice_assistant:
         id: call_mixing_input
         decibel_reduction: 10
         duration: 0.0s
+    - mixer_speaker.apply_ducking:
+        id: usb_mixing_input
+        decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
+        duration: 0.0s
   on_listening:
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
     - script.execute: control_leds
@@ -1492,6 +1542,10 @@ voice_assistant:
               id: call_mixing_input
               decibel_reduction: 0
               duration: 1.0s
+          - mixer_speaker.apply_ducking:
+              id: usb_mixing_input
+              decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+              duration: 1.0s
           # If the end happened because of an error, let the error phase on for a second
           - if:
               condition:
@@ -1508,7 +1562,7 @@ voice_assistant:
   on_timer_finished:
     - if:
         condition:
-          lambda: return !id(phone).is_idle();  # TEST (intercom): in a call: rings when it ends
+          lambda: return !id(phone).is_idle();  # Intercom: in a call: rings when it ends
         then:
           - lambda: id(call_timer_pending) = true;
           - script.execute: call_pending_beep
@@ -1558,7 +1612,7 @@ voice_assistant:
         // LED updates are handled centrally by control_leds()
 
 globals:
-  # TEST (intercom): the current or last call was started here
+  # Intercom: the current or last call was started here
   - id: call_outgoing
     type: bool
     restore_value: no
@@ -1723,7 +1777,8 @@ script:
             boost = id(announcement_boost_now);
           } else if (id(va_run_active) || st == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) {
             boost = 0.0f;
-          } else if (st == media_player::MEDIA_PLAYER_STATE_PLAYING) {  // media pipeline: http media or Sendspin
+          } else if (st == media_player::MEDIA_PLAYER_STATE_PLAYING ||  // media pipeline: http media or Sendspin
+                     (id(usb).is_playing() && id(phone).is_idle())) {   // PC audio over USB (not in a call)
             boost = id(music_boost).state;
           }
           id(audio_stack).set_output_boost_db(boost);
@@ -1756,7 +1811,7 @@ script:
                 condition:
                   switch.is_off: mic_mute_switch
                 then:
-                  # TEST (intercom): call mode (ringing, calling, in a call): no voice assistant.
+                  # Intercom: call mode (ringing, calling, in a call): no voice assistant.
                   # Calling out: "Stop" cancels (other wake words ignored). Ringing: "Stop"
                   # declines, a wake word answers. In a call: a wake word hangs up.
                   - if:
@@ -1984,7 +2039,7 @@ script:
             set("Breathe 1.2s", 1.0, 1.0, 1.0);      // white pulse
             return;
           }
-          // TEST (intercom): cyan = a call (no other state uses cyan)
+          // Intercom: cyan = a call (no other state uses cyan)
           if (id(phone).is_ringing()) {              // Incoming call ringing
             set("Breathe 1.2s", 0.0, 0.85, 0.85);    // cyan pulse
             return;
@@ -2020,7 +2075,7 @@ script:
             default: break;
           }
 
-          // TEST (intercom): in a call (the voice assistant phases above win while it runs)
+          // Intercom: in a call (the voice assistant phases above win while it runs)
           if (id(phone).is_in_call()) {
             if (millis() - id(call_flash_ms) < 600) set("solid", 0.0, 1.0, 1.0);  // bright flash: answered
             else if (id(call_peer_muted)) set("Spin Slow", 0.0, 0.85, 0.85);  // other side muted: slow comet
@@ -2053,7 +2108,7 @@ script:
       - delay: 1.2s
       - script.execute: control_leds
 
-  # TEST (intercom, diagnostic): internal RAM at each call stage
+  # Diagnostic (intercom): internal RAM at each call stage
   - id: call_ram_log
     mode: queued
     parameters:
@@ -2068,12 +2123,19 @@ script:
                    (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                    (unsigned) heap_caps_get_free_size(MALLOC_CAP_DMA),
                    (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
-  # TEST (intercom): call mode from ringing / calling until idle: announcements held,
+  # Intercom: call mode from ringing / calling until idle: announcements held,
   # music paused
   - id: call_mode_start
     then:
       - script.stop: call_mode_end
       - lambda: id(va).set_hold_announcements(true);
+      # PC audio over USB: 20 dB down, and the PC gets silence instead of the call
+      - lambda: id(usb).set_mic_blocked(true);
+      - mixer_speaker.apply_ducking:
+          id: usb_mixing_input
+          decibel_reduction: 20
+          duration: 0.5s
+      - script.execute: update_boost
       - if:
           condition:
             media_player.is_playing: external_media_player
@@ -2094,6 +2156,12 @@ script:
     mode: restart
     then:
       - lambda: id(va).set_hold_announcements(false);
+      - lambda: id(usb).set_mic_blocked(false);
+      - mixer_speaker.apply_ducking:
+          id: usb_mixing_input
+          decibel_reduction: !lambda 'return (id(va_run_active) || id(timer_ringing).state) ? 10 : 0;'
+          duration: 1.0s
+      - script.execute: update_boost
       - if:
           condition:
             lambda: return id(call_timer_pending);
@@ -2173,7 +2241,7 @@ script:
                 priority: true
                 sound_file: "wake_word_triggered_sound"
             - delay: 10s
-  # TEST (intercom): in a call, tell the other side (through Home Assistant, the intercom
+  # Intercom: in a call, tell the other side (through Home Assistant, the intercom
   # automation) whether this microphone is muted
   - id: intercom_send_mute
     then:
@@ -2186,7 +2254,7 @@ script:
                 data:
                   contact: !lambda return id(call_peer);
                   muted: !lambda 'return id(mic_is_muted) ? "true" : "false";'
-  # TEST (intercom): tell Home Assistant this board is online, once its connection has
+  # Intercom: tell Home Assistant this board is online, once its connection has
   # settled, so the intercom automation sends every board the current phonebook
   - id: intercom_online
     mode: restart
@@ -2203,7 +2271,7 @@ script:
                 data:
                   endpoint: !lambda return id(intercom_endpoint).state;
 
-  # TEST (intercom): a bright cyan flash when the other side answers
+  # Intercom: a bright cyan flash when the other side answers
   - id: call_connect_flash
     mode: restart
     then:
@@ -2218,7 +2286,7 @@ script:
       - delay: 10s
       - script.execute: {id: call_ram_log, stage: "idle + 10 s"}
 
-  # TEST (intercom): incoming call ringing. With auto answer the call opens at once
+  # Intercom: incoming call ringing. With auto answer the call opens at once
   # (on_in_call follows); otherwise the ring sound repeats and "Stop" is listened for.
   - id: call_ring_start
     then:
@@ -2593,7 +2661,7 @@ switch:
     turn_off_action:
       - script.execute: night_mode_exit
 
-  # TEST (intercom): answer incoming calls without the wake word; refuse calls
+  # Intercom: answer incoming calls without the wake word; refuse calls
   - platform: voip_stack
     voip_stack_id: phone
     auto_answer:
@@ -2612,7 +2680,7 @@ switch:
     on_turn_off:
       - if:
           condition:
-            lambda: return !id(phone).is_ringing() && !id(phone).is_calling();  # TEST (intercom): "Stop" declines or cancels a call
+            lambda: return !id(phone).is_ringing() && !id(phone).is_calling();  # Intercom: "Stop" declines or cancels a call
           then:
             - micro_wake_word.disable_model: stop
             - micro_wake_word.disable_model: stop_b
@@ -2633,6 +2701,10 @@ switch:
           id: call_mixing_input
           decibel_reduction: 0
           duration: 1.0s
+      - mixer_speaker.apply_ducking:
+          id: usb_mixing_input
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+          duration: 1.0s
       - script.execute: control_leds
     on_turn_on:
       - mixer_speaker.apply_ducking:
@@ -2642,6 +2714,10 @@ switch:
       - mixer_speaker.apply_ducking:
           id: call_mixing_input
           decibel_reduction: 10
+          duration: 0.0s
+      - mixer_speaker.apply_ducking:
+          id: usb_mixing_input
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
           duration: 0.0s
       - micro_wake_word.enable_model: stop
       - micro_wake_word.enable_model: stop_b
@@ -2944,7 +3020,7 @@ sensor:
     accuracy_decimals: 0
 
 text_sensor:
-  # TEST (intercom): this board for the HA phonebook: contact|node|IP, e.g.
+  # Intercom: this board for the HA phonebook: contact|node|IP, e.g.
   # "VA1|esphome_va_1|192.168.11.42". Contact from device_name (esphome-va-1 -> VA1),
   # node = device_name with "_" (its HA actions are esphome.<node>_...). Diagnostic; hide
   # it in HA (entity settings -> Visible off): the automation still reads it.
@@ -3018,7 +3094,7 @@ binary_sensor:
       number: 10
       inverted: true
     on_press:
-      # TEST (intercom): in a call or calling out -> hang up
+      # Intercom: in a call or calling out -> hang up
       # A timer or alarm is ringing -> Play/Pause silences it (works even when muted)
       - if:
           condition:
@@ -3049,7 +3125,7 @@ interval:
   # set by the Wake word sensitivity select (stop is switched on all directly)
   - interval: 1s
     then:
-      # TEST (intercom, diagnostic): a failed heap allocation since the last check
+      # Diagnostic (intercom): a failed heap allocation since the last check
       - lambda: |-
           const uint32_t n = id(alloc_fail_count);
           if (n != id(alloc_fail_logged)) {

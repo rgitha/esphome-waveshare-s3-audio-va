@@ -1,4 +1,4 @@
-# Home Assistant automation for the intercom (TEST, branch intercom).
+# Home Assistant automation for the intercom.
 # Settings -> Automations & scenes -> Create automation -> Edit in YAML -> paste.
 #
 # Nothing to edit here when satellites are added, renamed or move:
@@ -14,7 +14,7 @@
 #     "Intercom names", max length 255.)
 #
 # Voice: "Okay Nabu, call VA2" (also "ring", "phone") on a satellite -> it calls VA2;
-#   In a call there is no assistant: "Okay Nabu" hangs up on the board itself, so
+#   In a call there is no assistant: "hang up nabu" ends it on the board itself, so
 #   "hang up" / "end the call" only reaches here outside a call ("No ongoing call.").
 #   A muted microphone in a call -> the other satellite shows it (slow cyan comet).
 #   A call that does not connect -> the
