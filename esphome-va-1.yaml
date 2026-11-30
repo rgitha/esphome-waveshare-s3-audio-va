@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.11.27.4"
+  fw_version: "2026.11.30.2"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -58,7 +58,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to a commit.
   # After changing one of them, push it and set repo_ref to that commit.
-  repo_ref: 16c256aa00c7d2a65116ba9c103c45d2954e73d5
+  repo_ref: b3c6eb310c6ee48e1dce3863b857e6ccaf1af54a
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -688,7 +688,7 @@ external_components:
   # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
   # microphone platform (raw_data channels as microphones, for wake word on the BSS
   # streams). Branch rgitha-prod, pinned by commit.
-  - source: github://rgitha/esphome-audio-stack@d71691d02e5ab5864040e9158d7d917e33712348
+  - source: github://rgitha/esphome-audio-stack@37f344d964d98d4cb75ff747c049963bde960844
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
   - source: github://rgitha/esphome-adaptive-volume@faa22f432bba08de921d2258cf02de9e8ed226e5
@@ -750,7 +750,8 @@ esp_audio_stack:
   tdm_ref_slot: 1       # playback reference for echo cancellation
 
 # Espressif audio front end: echo cancellation + dual-mic BSS (+ VAD).
-# Notes from the intercom profile: AGC causes TTS/media stutter on this board;
+# Notes from the intercom profile: AGC causes TTS/media stutter on this board (calls
+# stuttered here with it, fw 2026.11.29.1-.4, core 0 near 90 %; it also levelled little);
 # AEC off with dual-mic BSS sounds metallic. NS is superseded by BSS on 2 mics.
 esp_afe:
   id: afe_processor
@@ -852,11 +853,10 @@ microphone:
     id: afe_raw1
     raw_channel: 1
     pipeline_microphone: afe_mic
-  # TEST (intercom): the call's own microphone, the same unseparated echo-cancelled stream
-  # as afe_mic (raw_data channel 2), so the call alone can be muted while this board runs
-  # a voice command (the other side does not hear it)
+  # The unseparated stream (raw_data channel 2, the same as afe_mic, with the Mic Gain
+  # trim), for the assistant started without a wake word (button, HA)
   - platform: esp_afe
-    id: afe_call_mic
+    id: afe_raw2
     raw_channel: 2
     pipeline_microphone: afe_mic
 
@@ -911,10 +911,13 @@ voip_stack:
   sip_port: 5060
   rtp_port: 40000
   microphone_source:
-    microphone: afe_call_mic
+    # The AFE main output, muted with the mute switch (afe_mic)
+    microphone: afe_mic
     bits_per_sample: 16
     channels: [0]
-    gain_factor: 1  # digital gain; use the Mic Gain trim instead
+    # TEST: +18 dB on the call only, after the Mic Gain trim (+15): 33 dB in all.
+    # Clamps at full scale (no limiter).
+    gain_factor: 8
   speaker: call_resampling_speaker
   # An unanswered call: the caller gives up after 30 s (and tells the other side); the
   # called board stops ringing by itself after 35 s, in case that message is lost
@@ -1031,11 +1034,6 @@ voip_stack:
     - script.execute: call_ram_idle_later
     - script.execute: call_ring_stop
     - lambda: id(call_peer_muted) = false;
-    - if:
-        condition:
-          lambda: return !id(mic_is_muted) && !id(va_run_active);
-        then:
-          - microphone.unmute: afe_call_mic
     - if:
         condition:
           lambda: return !id(va_run_active) && !id(timer_ringing).state;
@@ -1290,7 +1288,7 @@ voice_assistant:
     - script.execute: call_pending_beep
     - script.execute: control_leds
   microphone:
-    microphone: afe_mic
+    microphone: afe_raw2  # unseparated, with the trim (the same as afe_mic)
     id: va_mic
     gain_factor: 1  # digital gain; use the Mic Gain trim instead. Live-adjustable from HA until reboot.
     # Not applicable in this file: the AFE output is mono, so there is no channel
@@ -1389,7 +1387,6 @@ voice_assistant:
     - lambda: |-
         id(va_run_active) = true;
         id(announcement_boost_active) = false;
-    - microphone.mute: afe_call_mic  # TEST (intercom): the other side does not hear the command
     - script.execute: update_boost
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
@@ -1506,11 +1503,6 @@ voice_assistant:
               id(reply_pending) = false;
               id(va_run_active) = false;
               id(announcement_boost_active) = false;  // announcement finished
-          - if:
-              condition:
-                lambda: return !id(mic_is_muted);
-              then:
-                - microphone.unmute: afe_call_mic
           - script.execute: update_boost
           - script.execute: control_leds
   on_timer_finished:
@@ -2534,7 +2526,7 @@ switch:
       - microphone.mute: afe_mic
       - microphone.mute: afe_raw0
       - microphone.mute: afe_raw1
-      - microphone.mute: afe_call_mic  # TEST (intercom): the call too
+      - microphone.mute: afe_raw2
       - script.execute: intercom_send_mute
       - script.execute:
           id: flash_ring
@@ -2554,11 +2546,7 @@ switch:
       - microphone.unmute: afe_mic
       - microphone.unmute: afe_raw0
       - microphone.unmute: afe_raw1
-      - if:
-          condition:
-            lambda: return !id(va_run_active);  # a command running keeps the call mic muted until it ends
-          then:
-            - microphone.unmute: afe_call_mic
+      - microphone.unmute: afe_raw2
       - script.execute: intercom_send_mute
       - script.execute:
           id: flash_ring
@@ -2611,6 +2599,7 @@ switch:
     auto_answer:
       name: "Intercom auto answer"
       entity_category: config
+      restore_mode: RESTORE_DEFAULT_ON # kept across restarts; on after a new flash
     dnd:
       name: "Intercom do not disturb"
       entity_category: config
@@ -3056,14 +3045,6 @@ binary_sensor:
       - media_player.volume_up: external_media_player
 
 interval:
-  # TEST (intercom, diagnostic): internal RAM every 10 s while a call is on
-  - interval: 10s
-    then:
-      - if:
-          condition:
-            lambda: return !id(phone).is_idle();
-          then:
-            - script.execute: {id: call_ram_log, stage: "in call"}
   # mww_b and mww_c follow mww: the wake words Home Assistant enabled, and the cutoffs
   # set by the Wake word sensitivity select (stop is switched on all directly)
   - interval: 1s

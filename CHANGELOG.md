@@ -2,6 +2,45 @@
 
 Firmware versions (`fw_version`, year.month.day.build), newest first.
 
+## 2026.11.30
+
+- **.2** (TEST, branch intercom) The "RAM in call" log every 10 s is removed (calls now
+  keep about 15 KB of DMA-capable RAM free); the RAM line at each call stage and the
+  allocation-failure warning stay.
+- **.1** (TEST, branch intercom) "hangup nabu" is our own model (trained with
+  rgitha/microwakeword-trainer): 60 KB at stride 3, the size of "Okay Nabu" (Tater's was
+  138 KB at stride 2, about 3x the CPU). Cutoff 0.78: no false accepts in its test
+  (about 5 h of dinner-party audio), 14.5% missed on synthetic voices.
+
+## 2026.11.29
+
+- **.5** (TEST, branch intercom) AGC removed (switch "Mic AGC" gone): it levelled little
+  (23-27 dB at any talking level) and the calls stuttered with core 0 near 90 %. The
+  main output gets the Mic Gain trim (+15 dB) again; the call adds +18 dB (gain_factor
+  8): 33 dB in all, 6 dB more than before the AGC test.
+- **.4** (TEST, branch intercom) Diagnostic "AGC gain" removed (it showed 23-27 dB at
+  any talking level: the AGC barely levels). README: note on the AGC.
+- **.3** (TEST, branch intercom) AGC target 0 dBFS (was -6; also the limit of the fixed
+  gain with the AGC off). Diagnostic "AGC gain": the gain the stage applies, to the
+  nearest dB, every 2 s when it changes. "Intercom auto answer" is kept across restarts
+  and on after a new flash (it started off). Audio stack fork 37f344d (AGC gain sensor).
+- **.2** (TEST, branch intercom) The assistant started without a wake word (button, HA)
+  listens on the unseparated stream before the AGC stage (raw channel 2, with the Mic
+  Gain trim), like a wake word start: the AGC only affects the call (and USB).
+- **.1** (TEST, branch intercom) AGC on the AFE main output (call; also USB and the
+  assistant started without a wake word): switch "Mic AGC", on by default, up to 30 dB
+  towards -6 dBFS; off = fixed +27 dB limited at -6 dBFS. The main output no longer gets
+  the Mic Gain trim, which stays on the separated streams (wake words, commands).
+  Adaptive volume measures room noise before the stage. The call uses the main output
+  again (afe_call_mic removed: with call mode no command runs during a call); the call's
+  +12 dB is now part of the fixed gain. Audio stack fork rgitha/esphome-audio-stack
+  12edfb7 (post-AFE fixed gain, trim and room-noise capture before the stage).
+
+## 2026.11.28
+
+- **.1** (TEST, branch intercom) Call microphone +12 dB (gain_factor 4 on the call's
+  stream only; wake words and the assistant unchanged).
+
 ## 2026.11.27
 
 - **.4** (TEST, branch intercom) Wi-Fi send queue capped at 8 buffers (16): in a Wi-Fi

@@ -41,7 +41,10 @@ single-mic front end for comparison tests.
 **Gain.** ES7210 gain is fixed at 24 dB (`es7210_gain_db`). "Mic Gain" in HA
 is a digital trim after the AFE, +15 dB by default: speech at arm's length to
 2 m reaches about -27 dBFS. The wake word and voice assistant gain factors stay
-at 1; the trim already sets the level for both.
+at 1; the trim already sets the level for both. The call adds +18 dB on its
+own stream (33 dB in all). Espressif's AGC is not used: its "adaptive" part is a slow
+pre-adjustment that mainly turns down loud input and does little to lift quiet talk
+(about 23-27 dB at any talking level in a test), and calls stuttered while it ran.
 
 **Direction of arrival.** A test on branch `doa-probe` estimates the talker's
 direction from the two mics (about ±5° ahead, 10-15° to the sides); left there, as 7
