@@ -4,6 +4,11 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.11.30
 
+- **.4** (TEST, branch merge-test) PC audio over USB in a call: 20 dB down while placing
+  or ringing, silent once connected (back after the call). Internal RAM with USB: the
+  mixer's task stack in PSRAM (the mixer runs all the time while a PC is connected: 4 KB),
+  and at most 16 Wi-Fi receive buffers (was 32; a reply's download drained DMA-capable
+  RAM to 112 bytes with USB connected).
 - **.3** Branches intercom and usb-audio merged into main: the intercom (calls between
   satellites, Home Assistant automation in home-assistant/) and USB audio are in the
   production firmware. During a call (ringing included) PC audio over USB is 20 dB down

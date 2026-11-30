@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.11.30.3"
+  fw_version: "2026.11.30.4"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -185,7 +185,9 @@ esp32:
       # Wi-Fi stall up to ~26 KB of call packets could wait; now ~6.6 KB, 160 ms of call
       # audio; beyond that a packet is dropped instead of draining DMA-capable RAM)
       CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
-      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "32"
+      # At most 16 receive buffers (was 32, ~1.6 KB each, DMA-capable RAM): a download
+      # burst (a reply's audio, OTA) can no longer drain the RAM a call and SIP need
+      CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM: "16"
       CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "8"
       CONFIG_ESP_WIFI_TX_BA_WIN: "16"
       CONFIG_ESP_WIFI_RX_BA_WIN: "6"
@@ -878,6 +880,9 @@ speaker:
     id: mixing_speaker
     output_speaker: hw_speaker
     num_channels: 1 # board has a single (mono) speaker
+    # The mixer task runs while any input plays (always while a PC is connected over USB,
+    # which keeps its stream open): its 4 KB stack in PSRAM, not internal RAM
+    task_stack_in_psram: true
     source_speakers:
       - id: announcement_mixing_input
         timeout: never
@@ -1027,6 +1032,11 @@ voip_stack:
         id: media_mixing_input
         decibel_reduction: 20
         duration: 0.5s
+    # PC audio over USB: silent while connected (20 dB down while placing or ringing)
+    - mixer_speaker.apply_ducking:
+        id: usb_mixing_input
+        decibel_reduction: 255
+        duration: 0.5s
     - script.execute: control_leds
   # A call ended or was declined: stop the ring at once (not only at idle; a decline
   # can wait in "terminating" for the other side's confirmation)
@@ -1127,7 +1137,7 @@ media_player:
           duration: 0.0s
       - mixer_speaker.apply_ducking:
           id: usb_mixing_input
-          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
           duration: 0.0s
       # The TTS reply has started playing: replying LEDs now
       - if:
@@ -1159,7 +1169,7 @@ media_player:
                 duration: 1.0s
             - mixer_speaker.apply_ducking:
                 id: usb_mixing_input
-                decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+                decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
                 duration: 1.0s
     on_mute:
       - delay: 100ms  # Debounce
@@ -1182,8 +1192,9 @@ media_player:
 # board follows the PC's volume slider (volume_min .. 0 dB) and mute.
 # Board -> PC: the AFE output (echo-cancelled, 16 kHz), as a 48 kHz mono microphone,
 # following the PC's microphone level (mic_volume_min .. mic_volume_max dB) and mute.
-# During an intercom call (ringing included) the PC audio is 20 dB down and the PC gets
-# silence from the microphone (call_mode_start / call_mode_end).
+# During an intercom call the PC audio is 20 dB down while placing or ringing and silent
+# once connected, and the PC gets silence from the microphone (call_mode_start,
+# on_in_call, call_mode_end).
 # Starts 10 s after boot, only with 12 KB of internal RAM free; logs the RAM it took.
 usb_audio:
   id: usb
@@ -1444,7 +1455,7 @@ voice_assistant:
         duration: 0.0s
     - mixer_speaker.apply_ducking:
         id: usb_mixing_input
-        decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
+        decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
         duration: 0.0s
   on_listening:
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
@@ -1544,7 +1555,7 @@ voice_assistant:
               duration: 1.0s
           - mixer_speaker.apply_ducking:
               id: usb_mixing_input
-              decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+              decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
               duration: 1.0s
           # If the end happened because of an error, let the error phase on for a second
           - if:
@@ -2129,7 +2140,8 @@ script:
     then:
       - script.stop: call_mode_end
       - lambda: id(va).set_hold_announcements(true);
-      # PC audio over USB: 20 dB down, and the PC gets silence instead of the call
+      # PC audio over USB: 20 dB down (silent once connected, on_in_call), and the PC gets
+      # silence instead of the call
       - lambda: id(usb).set_mic_blocked(true);
       - mixer_speaker.apply_ducking:
           id: usb_mixing_input
@@ -2703,7 +2715,7 @@ switch:
           duration: 1.0s
       - mixer_speaker.apply_ducking:
           id: usb_mixing_input
-          decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : 20;'  # a call keeps PC audio 20 dB down
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 0 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
           duration: 1.0s
       - script.execute: control_leds
     on_turn_on:
@@ -2717,7 +2729,7 @@ switch:
           duration: 0.0s
       - mixer_speaker.apply_ducking:
           id: usb_mixing_input
-          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : 20;'  # a call keeps PC audio 20 dB down
+          decibel_reduction: !lambda 'return id(phone).is_idle() ? 10 : (id(phone).is_in_call() ? 255 : 20);'  # call: PC audio -20 dB, silent once connected
           duration: 0.0s
       - micro_wake_word.enable_model: stop
       - micro_wake_word.enable_model: stop_b

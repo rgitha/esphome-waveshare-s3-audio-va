@@ -121,7 +121,8 @@ A call that does not connect or is lost is announced by Home Assistant.
 (USB Audio Class 1.0, no driver). PC sound plays through the board's speaker with the
 same echo cancellation as replies and music, following the PC's volume and mute; the
 PC gets the board's echo-cancelled microphone. During an intercom call the PC sound is
-20 dB quieter and the PC's microphone gets silence. The port is no longer a serial
+20 dB quieter while the call is placed or rings and silent once connected, and the PC's
+microphone gets silence. The port is no longer a serial
 console: logs and updates go over Wi-Fi (to recover a board, hold BOOT while plugging
 it in).
 
