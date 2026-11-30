@@ -58,7 +58,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to a commit.
   # After changing one of them, push it and set repo_ref to that commit.
-  repo_ref: b3c6eb310c6ee48e1dce3863b857e6ccaf1af54a
+  repo_ref: ac293dd9818d1ffa0bb94c8d49f22926a2f81cd9
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
