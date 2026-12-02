@@ -2,6 +2,37 @@
 
 Firmware versions (`fw_version`, year.month.day.build), newest first.
 
+## 2026.12.2
+
+- **.3** (TEST, branch mic-agc) Announcement boost removed: no "Announcement boost"
+  setting and no urgent_announcement action; HA announcements play at the reply level.
+  Only the music boost remains (music, PC audio).
+  "Gain Factor Ch0" / "Gain Factor Ch1" removed (single-mic leftovers: gain on one wake
+  word instance / on button-started speech-to-text only); "Mic Gain Voice Assist" is
+  the one gain for voice assist.
+- **.2** (TEST, branch mic-agc) Renamed: "Mic Gain Audio" -> "Mic Gain", "Mic Gain Audio
+  AGC" -> "Mic Gain AGC", "Mic Gain Audio Applied" -> "Mic Gain Applied", "Mic Noise
+  Suppression Audio" -> "Mic Noise Suppression", "Mic Gain Assistant" -> "Mic Gain Voice
+  Assist", "Microphone Mute" -> "Mic Mute" (each starts at its default after the
+  update). "Mic" settings are for calls and USB audio; voice assist has its own ("Mic
+  Gain Voice Assist"); "Mic Mute" covers both. USB audio: the "PC playback
+  started/ended" log lines removed.
+- **.1** (TEST, branch mic-agc) "Mic Noise Suppression Audio" (Off / Mild / Medium /
+  Aggressive, off by default): ESP-SR's WebRTC noise suppressor on calls and USB audio,
+  before the gain stage (10 ms extra delay while on; the RAM it takes is logged when it
+  starts). Audio stack fork bcfb418: output_noise_suppression select.
+
+## 2026.12.1
+
+- **.1** (TEST, branch mic-agc) Mic gain in two parts: "Mic Gain Assistant" (was "Mic
+  Gain (post-AFE trim)", 0-15 dB, wake words and speech-to-text) and "Mic Gain Audio"
+  (18-36 dB, default 33, calls and USB audio; replaces the trim + gain_factor 8 for
+  calls and 4 for USB, so USB is 6 dB louder by default). Peaks limited at -1 dBFS.
+  "Mic Gain Audio AGC" (off by default): our own slow leveller over 18-36 dB, starting
+  from "Mic Gain Audio"; "Mic Gain Audio Applied" diagnostic (disabled by default). Both gains
+  start at their defaults after the update (renamed). Audio stack fork b7182c7: main output
+  gain stage, AGC, switch and sensor; the unused "AGC gain" sensor of esp_afe removed.
+
 ## 2026.11.30
 
 - **.5** USB audio: PC playback counts as ended only after 2 s of silence (was 0.5 s;

@@ -40,13 +40,21 @@ streams (raw 0, raw 1) are exposed as microphones too. Type `sr` rather than
 `fd`: `fd`'s nonlinear processing lowered STT accuracy. `afe_mic_num: "1"` builds a
 single-mic front end for comparison tests.
 
-**Gain.** ES7210 gain is fixed at 24 dB (`es7210_gain_db`). "Mic Gain" in HA
-is a digital trim after the AFE, +15 dB by default: speech at arm's length to
-2 m reaches about -27 dBFS. The wake word and voice assistant gain factors stay
-at 1; the trim already sets the level for both. The call adds +18 dB on its
-own stream (33 dB in all), USB audio +12 dB on its own. Espressif's AGC is not used: its "adaptive" part is a slow
-pre-adjustment that mainly turns down loud input and does little to lift quiet talk
-(about 23-27 dB at any talking level in a test), and calls stuttered while it ran.
+**Gain.** The "Mic" settings are for calls and USB audio; voice assist (wake words and
+speech-to-text) has its own, and only "Mic Mute" covers both. ES7210 gain is fixed at
+24 dB (`es7210_gain_db`). After the AFE the digital gain has two parts in HA. "Mic
+Gain Voice Assist" (0 to 15 dB, default 15) is for the wake words and speech-to-text:
+speech at arm's length to 2 m reaches about -27 dBFS. "Mic Gain" (18 to 36 dB, default
+33) is for calls and USB audio, with peaks limited at -1 dBFS. With "Mic Gain AGC" on,
+a slow leveller takes over, starting from that value: it lifts quiet talk (about 3
+dB/s) and turns a raised voice down quickly (10 dB/s), towards speech at about -14
+dBFS, anywhere from 18 to 36 dB. It holds its gain in pauses and while the speaker
+plays (the other side of a call, replies, music), so it does not raise background
+noise or echo. The diagnostic "Mic Gain Applied" (disabled by default) shows the gain
+in use. "Mic Noise Suppression" (Off, Mild, Medium, Aggressive; off by default)
+removes steady noise such as fans or hum from calls and USB audio, also under speech,
+before the gain; it adds 10 ms of delay. Espressif's own AGC is not used: it did
+little to lift quiet talk, and calls stuttered while it ran.
 
 **Direction of arrival.** A test on branch `doa-probe` estimates the talker's
 direction from the two mics (about ±5° ahead, 10-15° to the sides); left there, as 7
@@ -93,18 +101,17 @@ depend on what is played or which TTS voice, and talking during a reply does not
 bias it (median of the last 5, stored in flash). C is how far above the room
 replies should be: the loudness constant (29 dB) plus the "Adaptive volume
 trim" (−6..+6), for sound assumed 46 dB below full scale at the reference
-(typical speech). Room noise is measured on the AFE output before the Mic Gain
-trim. Switch "Adaptive volume reduction", sensor "Adaptive reduction level".
+(typical speech). Room noise is measured on the AFE output before any digital
+gain. Switch "Adaptive volume reduction", sensor "Adaptive reduction level".
 Diagnostics: Room noise and Echo reduction (enabled); Speaker path gain (and per
 reply) disabled by default.
 
-**Boosts.** Music plays louder than replies by the "Music boost" (HA, −6..+6 dB
-in 3 dB steps, default +6). An HA announcement plays at the reply level, unless
-the `urgent_announcement` action was called just before it (within 10 s): then it
-gets the "Announcement boost" (HA, 0..12 dB in 3 dB steps, default +12). The boost is added in the audio stack's output gain after the
-mixer (stack fork, `set_output_boost_db()`): total = media player volume +
-adaptive reduction + boost, capped at 0 dBFS, so near full volume a boost has
-less effect. Independent of adaptive volume. Replies, chimes and timers get none.
+**Boost.** Music and PC audio over USB play louder than replies by the "Music boost"
+(HA, −6..+6 dB in 3 dB steps, default +6). Replies, HA announcements, chimes and
+timers play at the same level, with no boost. The boost is added in the audio stack's
+output gain after the mixer (stack fork, `set_output_boost_db()`): total = media
+player volume + adaptive reduction + boost, capped at 0 dBFS, so near full volume a
+boost has less effect. Independent of adaptive volume.
 
 **Intercom.** Calls between satellites, board to board, with
 [esphome-voip-stack](https://github.com/n-IA-hane/esphome-voip-stack) (SIP and RTP,

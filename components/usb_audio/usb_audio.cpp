@@ -417,11 +417,9 @@ void UsbAudio::loop() {
   const bool active = spk_open && last != 0 && now - last < SOUND_HOLD_MS;
   if (active && !this->playing_) {
     this->playing_ = true;
-    ESP_LOGD(TAG, "PC playback started");
     this->playback_start_trigger_.trigger();
   } else if (!active && this->playing_) {
     this->playing_ = false;
-    ESP_LOGD(TAG, "PC playback ended");
     this->playback_end_trigger_.trigger();
   }
 

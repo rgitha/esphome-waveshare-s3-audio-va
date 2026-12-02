@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.11.30.5"
+  fw_version: "2026.12.2.3"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -26,17 +26,16 @@ substitutions:
   loudness_constant_db: "29"  # C: reply this far above the room at full slider (assumes the speaker output 46 dB below full scale); the HA trim adds -6..+6
   # Boosts over the media player volume (the reply level), applied by the audio stack
   # after the mixer; the total is capped at 0 dBFS, so near full volume a boost has
-  # less effect. Independent of adaptive volume. Announcement and music boosts are HA
-  # settings; these are their first-boot values. Chimes, replies, timers/alarms and
-  # ordinary HA announcements get no boost.
-  announcement_boost_db: "12" # an HA announcement called with urgent_announcement just before (0..12 dB)
+  # less effect. Independent of adaptive volume. The music boost is an HA setting; this
+  # is its first-boot value. Chimes, replies, timers/alarms and HA announcements get no
+  # boost.
   music_boost_db: "6"         # music (http media and Sendspin), -6..+6 dB
   max_attenuation_db: "30"    # largest adaptive reduction
   # Volume range (each used in two places, so they cannot drift apart)
   master_volume_min_db: "-40" # codec master volume floor (audio stack and adaptive volume)
   media_volume_min: "0.1"     # media player volume_min (media player and adaptive volume)
 
-  es7210_gain_db: "24.0" # mic ADC gain, fixed at boot; 3 dB steps. 24 + Mic Gain trim 15 = speech about -27 dBFS at arm's length
+  es7210_gain_db: "24.0" # mic ADC gain, fixed at boot; 3 dB steps. 24 + Mic Gain Voice Assist 15 = speech about -27 dBFS at arm's length
   # Front-end mic mode (build time; changing it needs Clean Build Files):
   #   "2" = both mics, echo cancellation + BSS (normal)
   #   "1" = right mic only, echo cancellation, no BSS (for comparison tests)
@@ -288,14 +287,6 @@ api:
                 id(alarm_time).publish_state(alarm_time_hh_mm);
                 id(saved_alarm_time) = alarm_time_hh_mm;
               }
-    # Urgent announcement: call just before assist_satellite.announce; the
-    # next HA announcement within 10 s gets the announcement boost (other
-    # announcements get none).
-    - action: urgent_announcement
-      then:
-        - lambda: |-
-            id(urgent_pending) = true;
-            id(urgent_set_ms) = millis();
   on_client_connected:
     - script.execute: control_leds
     - script.execute: intercom_online
@@ -692,7 +683,7 @@ external_components:
   # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
   # microphone platform (raw_data channels as microphones, for wake word on the BSS
   # streams). Branch rgitha-prod, pinned by commit.
-  - source: github://rgitha/esphome-audio-stack@37f344d964d98d4cb75ff747c049963bde960844
+  - source: github://rgitha/esphome-audio-stack@bcfb418e1448ed5034a6ee3877f82f66b174e029
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
   - source: github://rgitha/esphome-adaptive-volume@faa22f432bba08de921d2258cf02de9e8ed226e5
@@ -850,7 +841,7 @@ microphone:
     id: afe_mic
   # The two separated (BSS) streams as microphones, one wake
   # word instance each. raw_data channel 2 is the unseparated stream afe_mic delivers.
-  # Mic Gain trim applied as on afe_mic; starting either keeps afe_mic (the pipeline) running.
+  # "Mic Gain Voice Assist" applied; starting either keeps afe_mic (the pipeline) running.
   - platform: esp_afe
     id: afe_raw0
     raw_channel: 0
@@ -859,8 +850,8 @@ microphone:
     id: afe_raw1
     raw_channel: 1
     pipeline_microphone: afe_mic
-  # The unseparated stream (raw_data channel 2, the same as afe_mic, with the Mic Gain
-  # trim), for the assistant started without a wake word (button, HA)
+  # The unseparated stream (raw_data channel 2, with "Mic Gain Voice Assist"), for the
+  # assistant started without a wake word (button, HA)
   - platform: esp_afe
     id: afe_raw2
     raw_channel: 2
@@ -927,9 +918,8 @@ voip_stack:
     microphone: afe_mic
     bits_per_sample: 16
     channels: [0]
-    # +18 dB on the call only, after the Mic Gain trim (+15): 33 dB in all.
-    # Clamps at full scale (no limiter).
-    gain_factor: 8
+    # The gain is "Mic Gain" (main output gain stage, with its limiter)
+    gain_factor: 1
   speaker: call_resampling_speaker
   # An unanswered call: the caller gives up after 30 s (and tells the other side); the
   # called board stops ringing by itself after 35 s, in case that message is lost
@@ -1200,8 +1190,9 @@ usb_audio:
   id: usb
   microphone:
     microphone: afe_mic
-    # +12 dB for USB only (AFE output); the PC's level slider (-20 .. +12 dB) applies on top
-    gain_factor: 4
+    # The gain is "Mic Gain" (main output); the PC's level slider (-20 .. +12 dB)
+    # applies on top
+    gain_factor: 1
   speaker: usb_mixing_input
   product_name: "${friendly}"
   start_delay: 10s
@@ -1232,7 +1223,7 @@ micro_wake_word:
     microphone:
       id: mww_mic
       microphone: afe_raw0 # separated stream raw 0
-      gain_factor: 1 # digital gain; use the Mic Gain trim instead
+      gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
     models:
@@ -1270,7 +1261,7 @@ micro_wake_word:
     microphone:
       id: mww_b_mic
       microphone: afe_raw1 # separated stream raw 1
-      gain_factor: 1 # digital gain; use the Mic Gain trim instead
+      gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
     models:
@@ -1309,7 +1300,7 @@ micro_wake_word:
     microphone:
       id: mww_c_mic
       microphone: afe_mic # unseparated output
-      gain_factor: 1 # digital gain; use the Mic Gain trim instead
+      gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
     models:
@@ -1347,7 +1338,7 @@ voice_assistant:
   microphone:
     microphone: afe_raw2  # unseparated, with the trim (the same as afe_mic)
     id: va_mic
-    gain_factor: 1  # digital gain; use the Mic Gain trim instead. Live-adjustable from HA until reboot.
+    gain_factor: 1  # fixed; the gain is "Mic Gain Voice Assist"
     # Not applicable in this file: the AFE output is mono, so there is no channel
     # to select. Kept from the single-mic baseline for reference:
     #channels: 1 #Right
@@ -1443,7 +1434,6 @@ voice_assistant:
     # announcement): its TTS reply gets no boost.
     - lambda: |-
         id(va_run_active) = true;
-        id(announcement_boost_active) = false;
     - script.execute: update_boost
     - mixer_speaker.apply_ducking:
         id: media_mixing_input
@@ -1480,17 +1470,6 @@ voice_assistant:
               id(voice_assistant_phase) = ${voice_assist_reply_pending_phase_id};
           - script.execute: control_leds
   on_tts_start:
-    # TTS without a run = HA announcement (assist_satellite.announce): the
-    # announcement boost until on_end, only if urgent_announcement was called in
-    # the last 10 s (the window only drops a flag left from a missed announcement).
-    - lambda: |-
-        if (!id(va_run_active)) {
-          if (id(urgent_pending) && millis() - id(urgent_set_ms) < 10000) {
-            id(announcement_boost_now) = id(announcement_boost).state;
-            id(announcement_boost_active) = true;
-          }
-          id(urgent_pending) = false;
-        }
     - script.execute: update_boost
     - if:
         condition:
@@ -1567,7 +1546,6 @@ voice_assistant:
               id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
               id(reply_pending) = false;
               id(va_run_active) = false;
-              id(announcement_boost_active) = false;  // announcement finished
           - script.execute: update_boost
           - script.execute: control_leds
   on_timer_finished:
@@ -1759,34 +1737,16 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
-  - id: urgent_pending # set by the urgent_announcement action
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-  - id: urgent_set_ms
-    type: uint32_t
-    restore_value: no
-    initial_value: '0'
-  - id: announcement_boost_active # an HA announcement is playing (from on_tts_start to on_end)
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-  - id: announcement_boost_now # its boost, dB (the announcement boost, urgent announcements only)
-    type: float
-    restore_value: no
-    initial_value: '0'
 
 script:
-  # Output boost for what is playing: an HA announcement gets its boost; replies,
-  # chimes and timers none; music the music boost; nothing playing, none.
+  # Output boost for what is playing: music and PC audio the music boost; replies,
+  # announcements, chimes and timers none; nothing playing, none.
   - id: update_boost
     then:
       - lambda: |-
           float boost = 0.0f;
           const auto st = id(external_media_player).state;
-          if (id(announcement_boost_active)) {
-            boost = id(announcement_boost_now);
-          } else if (id(va_run_active) || st == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) {
+          if (id(va_run_active) || st == media_player::MEDIA_PLAYER_STATE_ANNOUNCING) {
             boost = 0.0f;
           } else if (st == media_player::MEDIA_PLAYER_STATE_PLAYING ||  // media pipeline: http media or Sendspin
                      (id(usb).is_playing() && id(phone).is_idle())) {   // PC audio over USB (not in a call)
@@ -2515,6 +2475,13 @@ script:
             text: !lambda return stt_text;
 
 select:
+  # Noise suppression for calls and USB audio (the AFE main output), before "Mic Gain":
+  # removes steady noise (fans, hum) also under speech. Off by default.
+  - platform: esp_audio_stack
+    output_noise_suppression:
+      id: mic_ns_audio
+      name: "Mic Noise Suppression"
+      initial_option: "Off"
   - platform: template
     name: "Wake word sensitivity"
     optimistic: true
@@ -2569,6 +2536,12 @@ select:
             id(saved_alarm_action) = x;
 
 switch:
+  # Leveller for "Mic Gain" (calls, USB audio): off = fixed gain
+  - platform: esp_audio_stack
+    output_agc:
+      id: mic_gain_audio_agc
+      name: "Mic Gain AGC"
+      restore_mode: RESTORE_DEFAULT_OFF
   # Echo cancellation on/off for A/B testing (keep on for normal use). The
   # speaker level calibration needs it on; while off, calibration pauses.
   - platform: esp_afe
@@ -2594,7 +2567,7 @@ switch:
 
   - platform: template
     id: mic_mute_switch
-    name: "Microphone Mute"
+    name: "Mic Mute"
     icon: mdi:microphone-off
     restore_mode: RESTORE_DEFAULT_OFF
     lambda: |-
@@ -2751,12 +2724,16 @@ switch:
       - script.execute: control_leds
 
 number:
-  # Digital level trim applied after the AFE (0 dB = unity, saved across reboots).
-  # The ES7210 analogue gain is fixed by the es7210_gain_db substitution.
+  # Digital gain after the AFE, in two parts (0 dB = unity, saved across reboots). The
+  # ES7210 analogue gain is fixed by the es7210_gain_db substitution.
+  # "Mic Gain Voice Assist": the separated streams (raw 0 / raw 1 / raw 2): wake words and
+  # speech-to-text. "Mic Gain": the AFE main output (calls, USB audio): a fixed
+  # gain; with "Mic Gain AGC" on, a slow leveller over its own range (agc_min_gain
+  # .. agc_max_gain), starting from the "Mic Gain" value.
   - platform: esp_audio_stack
     mic_gain:
       id: mic_gain
-      name: "Mic Gain (post-AFE trim)"
+      name: "Mic Gain Voice Assist"
       entity_category: config
       disabled_by_default: true # tuning only
       # 0..+15 dB: digital attenuation can't undo clipping in the analogue chain
@@ -2768,40 +2745,20 @@ number:
       min_value: 0
       max_value: 15
       initial_value: 15
-
-  - platform: template
-    id: va_gain_factor0
-    name: "Gain Factor Ch0"
-    entity_category: config
-    disabled_by_default: true # tuning only
-    min_value: 1
-    max_value: 64
-    step: 1
-    restore_value: false # every boot starts at the YAML value (1); HA changes last until reboot
-    initial_value: 1
-    set_action:
-      - lambda: |-
-          id(mww_mic).set_gain_factor(x);   // adjust gain factor on the fly
-      - logger.log:
-          format: "[MWW MIC] Set gain factor to %.0f"
-          args: ["x"]
-
-  - platform: template
-    id: va_gain_factor1
-    name: "Gain Factor Ch1"
-    entity_category: config
-    disabled_by_default: true # tuning only
-    min_value: 1
-    max_value: 64
-    step: 1
-    restore_value: false # every boot starts at the YAML value (1); HA changes last until reboot
-    initial_value: 1
-    set_action:
-      - lambda: |-
-          id(va_mic).set_gain_factor(x);   // adjust gain factor on the fly
-      - logger.log:
-          format: "[VA MIC] Set gain factor to %.0f"
-          args: ["x"]
+    output_mic_gain:
+      id: mic_gain_audio
+      name: "Mic Gain"
+      entity_category: config
+      # 18..36 dB: below 18 the far side of a call was too quiet; above 36 normal speech
+      # at arm's length reaches full scale. Default 33 (calls had 33 dB fixed). The
+      # stage limits peaks at -1 dBFS.
+      min_value: 18
+      max_value: 36
+      initial_value: 33
+      # AGC: speech level aimed at, and its gain range (not limited by the value above)
+      agc_target_level: -14
+      agc_min_gain: 18
+      agc_max_gain: 36
 
   # Disabled: Home Assistant ignores auto gain / noise suppression sent by ESPHome satellites.
 #  - platform: template
@@ -2836,23 +2793,7 @@ number:
 #          format: "[VA] Set noise suppression to %.0f"
 #          args: ["x"]
 
-  # Output boosts over the media player volume (see the boost substitutions)
-  - platform: template
-    id: announcement_boost
-    name: "Announcement boost"
-    icon: mdi:bullhorn
-    entity_category: config
-    unit_of_measurement: dB
-    optimistic: true
-    restore_value: true
-    min_value: 0
-    max_value: 12
-    step: 3
-    initial_value: ${announcement_boost_db}
-    mode: slider
-    on_value:
-      - script.execute: update_boost
-
+  # Output boost over the media player volume (see the boost substitutions)
   - platform: template
     id: music_boost
     name: "Music boost"
@@ -2904,6 +2845,12 @@ number:
     mode: slider
 
 sensor:
+  # Gain "Mic Gain" applies (fixed, or the AGC's), whole dB, sent when it changes.
+  # Disabled by default (not recorded); enable while tuning the AGC.
+  - platform: esp_audio_stack
+    output_gain_applied:
+      name: "Mic Gain Applied"
+      disabled_by_default: true
   # Wi-Fi signal strength (RSSI) of the access point the board is connected to
   - platform: wifi_signal
     name: "Wi-Fi signal"
