@@ -53,7 +53,7 @@ dB/s) and turns a raised voice down quickly (10 dB/s), towards speech at about -
 dBFS, anywhere from 18 to 36 dB. It holds its gain in pauses and while the speaker
 plays (the other side of a call, replies, music), so it does not raise background
 noise or echo. The diagnostic "Mic Gain Applied" (disabled by default) shows the gain
-in use. "Mic Noise Suppression" (Off, Mild, Medium, Aggressive; off by default)
+in use. "Mic Noise Suppression" (Off, Mild, Medium, Aggressive; Medium by default)
 removes steady noise such as fans or hum from calls and USB audio, also under speech,
 before the gain; it adds 10 ms of delay. Espressif's own AGC is not used: it did
 little to lift quiet talk, and calls stuttered while it ran.

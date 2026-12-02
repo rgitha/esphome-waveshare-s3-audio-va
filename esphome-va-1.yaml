@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.12.2.3"
+  fw_version: "2026.12.2.4"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -2476,12 +2476,13 @@ script:
 
 select:
   # Noise suppression for calls and USB audio (the AFE main output), before "Mic Gain":
-  # removes steady noise (fans, hum) also under speech. Off by default.
+  # removes steady noise (fans, hum) also under speech. Medium by default; the choice is
+  # kept across restarts.
   - platform: esp_audio_stack
     output_noise_suppression:
       id: mic_ns_audio
       name: "Mic Noise Suppression"
-      initial_option: "Off"
+      initial_option: "Medium"
   - platform: template
     name: "Wake word sensitivity"
     optimistic: true

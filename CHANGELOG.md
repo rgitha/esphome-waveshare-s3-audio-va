@@ -4,6 +4,8 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.12.2
 
+- **.4** "Mic Noise Suppression" defaults to Medium (was Off); a level set in HA is kept
+  across restarts.
 - **.3** (TEST, branch mic-agc) Announcement boost removed: no "Announcement boost"
   setting and no urgent_announcement action; HA announcements play at the reply level.
   Only the music boost remains (music, PC audio).
