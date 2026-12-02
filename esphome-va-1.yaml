@@ -3,7 +3,7 @@
 # Based on github.com/sw3Dan/waveshare-s2-audio_esphome_voice.
 # Repository: github.com/rgitha/esphome-waveshare-s3-audio-va
 #
-# - Needs ESPHome 2026.10 or later and a secrets.yaml with wifi_ssid,
+# - Needs ESPHome 2026.11 or later and a secrets.yaml with wifi_ssid,
 #   wifi_password and api_key_esp32_audio_board.
 # - Tunables are at the top of substitutions; hardware and code constants
 #   at its end.
@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.12.2.5"
+  fw_version: "2026.12.2.6"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -57,7 +57,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to a commit.
   # After changing one of them, push it and set repo_ref to that commit.
-  repo_ref: 676101ef7609994d1ede2c63d3cf56e75782751e
+  repo_ref: 94b69cc2f3062cb5f279f981a2fb018fb73d4ce8
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -124,7 +124,7 @@ esphome:
     name: "rgitha.va-afe" # author.name, required format
     version: $fw_version
   comment: "AFE dual-mic, ${fw_version}"
-  min_version: 2026.10.0 # esphome-audio-stack requirement (also covers channel_colors)
+  min_version: 2026.11.0 # copies and esphome-audio-stack use the 2026.11 microphone API
   on_boot:
     # Diagnostic (intercom): note every failed heap allocation (size, capabilities);
     # logged from the main loop (interval below), only when one happened
@@ -683,15 +683,15 @@ external_components:
   # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
   # microphone platform (raw_data channels as microphones, for wake word on the BSS
   # streams). Branch rgitha-prod, pinned by commit.
-  - source: github://rgitha/esphome-audio-stack@bcfb418e1448ed5034a6ee3877f82f66b174e029
+  - source: github://rgitha/esphome-audio-stack@dccef26d41a45e3132bab81fc53ebbd6f9219258
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
   - source: github://rgitha/esphome-adaptive-volume@faa22f432bba08de921d2258cf02de9e8ed226e5
     components: [adaptive_volume]
-  # voice_assistant from ESPHome 2026.10.2 with the wake-word pre-roll patch, from this
+  # voice_assistant from ESPHome 2026.11.2 with the wake-word pre-roll patch, from this
   # repository's components/ at repo_ref
-  # and micro_wake_word from ESPHome 2026.10.2, patched for several instances (wake
-  # word on each BSS stream), task_core pinning, ring_buffer_duration and diagnostics
+  # and micro_wake_word from ESPHome 2026.11.2, patched for several instances (wake
+  # word on each BSS stream), per-instance task_core and diagnostics
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
     components: [voice_assistant, micro_wake_word, usb_audio]
   # Intercom: VoIP Stack (SIP calls, RTP audio, board to board) by n-IA-hane, from our

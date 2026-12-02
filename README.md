@@ -14,7 +14,7 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 | `home-assistant/` | The Home Assistant automation for the intercom |
 | `patches/` | The changes in both copies as patches against ESPHome (`BASE`), and `regen.sh` |
 
-The YAML needs ESPHome 2026.10 or later and a `secrets.yaml` with `wifi_ssid`,
+The YAML needs ESPHome 2026.11 or later and a `secrets.yaml` with `wifi_ssid`,
 `wifi_password` and `api_key_esp32_audio_board` (ignored by git). Tunables are
 at the top of `substitutions`. The patched voice_assistant and micro_wake_word are
 loaded from this repository's `components/` at `repo_ref`, like the sounds and the
@@ -76,7 +76,7 @@ is pending cancels the reply.
 
 **Pre-roll.** micro_wake_word fires a few hundred ms after the wake word ends,
 so a command said straight after it lost its first syllable. The patched
-voice_assistant (`components/`, from ESPHome 2026.10.2) keeps the last second of
+voice_assistant (`components/`, from ESPHome 2026.11.2) keeps the last second of
 mic audio and, on a wake-word start, sends `wake_word_preroll` (150 ms) of it
 ahead of the live audio. The log gives the level profile of that second per run.
 Too long and STT hears the end of the wake word.

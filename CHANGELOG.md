@@ -4,6 +4,13 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.12.2
 
+- **.6** (TEST, branch esphome-2026.11) Built with ESPHome 2026.11 (needed from now
+  on: update the ESPHome add-on first). voice_assistant and micro_wake_word copies moved
+  to 2026.11.2: a slow TTS start no longer ends the run (`tts_playback_start_timeout`,
+  15 s); the mic stays shut while the device's own reply is still playing, so continued
+  conversation no longer records it; "stop" during mic shutdown cancels a queued reply.
+  micro_wake_word's `ring_buffer_duration` is now upstream's (same name). Audio stack
+  fork at dccef26 (2026.11 microphone API).
 - **.5** voip_stack from our fork rgitha/esphome-voip-stack, same commit (7722bcf,
   v2026.11.0): no change in behaviour, the build no longer depends on the original
   repository.
