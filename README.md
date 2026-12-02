@@ -116,7 +116,8 @@ player volume + adaptive reduction + boost, capped at 0 dBFS, so near full volum
 boost has less effect. Independent of adaptive volume.
 
 **Intercom.** Calls between satellites, board to board, with
-[esphome-voip-stack](https://github.com/n-IA-hane/esphome-voip-stack) (SIP and RTP,
+[esphome-voip-stack](https://github.com/n-IA-hane/esphome-voip-stack) (our fork
+[rgitha/esphome-voip-stack](https://github.com/rgitha/esphome-voip-stack); SIP and RTP,
 16 kHz). Paste `home-assistant/intercom-automation.yaml` into a Home Assistant
 automation (its header explains the setup), then say "Okay Nabu, call VA2" (also
 "ring", "phone"; the names come from the device names, more in the "Intercom names"
@@ -161,13 +162,12 @@ States flow into each other with clockwise motion (fills, the spin, emptying int
 the pilot) and colour blends in linear light; `led_transition_ms` sets the pace.
 Night mode caps the LED brightness only.
 
-**Pinned sources.** All external code and files are pinned to commits or
-published versions: the audio stack fork and adaptive volume by commit, sounds
-and the stop model from this repository at `repo_ref`, the other wake word
-models from a commit of esphome/micro-wake-word-models. The patched
-voice_assistant and micro_wake_word come from `components/` here, also at
-`repo_ref`. After changing a sound
-or model, push it and set `repo_ref` to that commit.
+**Pinned sources.** All external code and files are pinned to commits or published
+versions: the audio stack fork, adaptive volume and the voip stack fork by commit,
+sounds and the stop and hangup nabu models from this repository at `repo_ref`, the
+other wake word models from a commit of esphome/micro-wake-word-models. The patched
+voice_assistant and micro_wake_word come from `components/` here, also at `repo_ref`.
+After changing a sound or model, push it and set `repo_ref` to that commit.
 
 **Battery.** Read on GPIO6, which needs a hardware change: R78 bridged from pad
 1 to pad 3, so the R2/R11 divider reaches GPIO6 (the camera keeps GPIO1).

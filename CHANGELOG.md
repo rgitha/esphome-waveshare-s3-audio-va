@@ -4,6 +4,9 @@ Firmware versions (`fw_version`, year.month.day.build), newest first.
 
 ## 2026.12.2
 
+- **.5** voip_stack from our fork rgitha/esphome-voip-stack, same commit (7722bcf,
+  v2026.11.0): no change in behaviour, the build no longer depends on the original
+  repository.
 - **.4** "Mic Noise Suppression" defaults to Medium (was Off); a level set in HA is kept
   across restarts.
 - **.3** (TEST, branch mic-agc) Announcement boost removed: no "Announcement boost"
