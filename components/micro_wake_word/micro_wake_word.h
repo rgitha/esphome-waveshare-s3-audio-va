@@ -24,13 +24,7 @@
 
 namespace esphome::micro_wake_word {
 
-// Local change: StaticTask, but created pinned to a chosen core (core < 0: no
-// affinity, as StaticTask). Same allocation as esphome::StaticTask::create().
-class PinnedStaticTask : public StaticTask {
- public:
-  bool create_pinned(TaskFunction_t fn, const char *name, uint32_t stack_size, void *param, UBaseType_t priority,
-                     bool use_psram, int core);
-};
+static constexpr uint16_t DEFAULT_RING_BUFFER_DURATION_MS = 120;
 
 enum State {
   STARTING,
@@ -62,6 +56,8 @@ class MicroWakeWord final : public Component
 
   void set_features_step_size(uint8_t step_size) { this->features_step_size_ = step_size; }
 
+  void set_ring_buffer_duration_ms(uint16_t duration_ms) { this->ring_buffer_duration_ms_ = duration_ms; }
+
   void set_microphone_source(microphone::MicrophoneSource *microphone_source) {
     this->microphone_source_ = microphone_source;
   }
@@ -69,10 +65,8 @@ class MicroWakeWord final : public Component
   void set_stop_after_detection(bool stop_after_detection) { this->stop_after_detection_ = stop_after_detection; }
 
   void set_task_stack_in_psram(bool task_stack_in_psram) { this->task_stack_in_psram_ = task_stack_in_psram; }
-  // Local change: core for the inference task (0 or 1; -1 = no affinity)
+  // Local change: core for the inference task, per instance (0 or 1; -1 = no affinity)
   void set_task_core(int core) { this->task_core_ = core; }
-  // Local change: audio buffer between the microphone and inference (default 120 ms)
-  void set_ring_buffer_duration(uint32_t ms) { this->ring_buffer_duration_ms_ = ms; }
 
   Trigger<std::string> *get_wake_word_detected_trigger() { return &this->wake_word_detected_trigger_; }
   // Local change (test): a wake word model crossed its cutoff but the VAD model vetoed it
@@ -107,8 +101,8 @@ class MicroWakeWord final : public Component
   uint8_t get_features_step_size() const { return this->features_step_size_; }
 
 #ifdef USE_MICRO_WAKE_WORD_VAD
-  void add_vad_model(const uint8_t *model_start, uint8_t probability_cutoff, size_t sliding_window_size,
-                     size_t tensor_arena_size);
+  void add_vad_model(const uint8_t *model_start, size_t model_size, uint8_t probability_cutoff,
+                     size_t sliding_window_size, size_t tensor_arena_size);
 
   // Intended for the voice assistant component to fetch VAD status
   bool get_vad_state() { return this->vad_state_; }
@@ -140,13 +134,13 @@ class MicroWakeWord final : public Component
 
   bool task_stack_in_psram_{false};
   int task_core_{-1};  // local change
-  uint32_t ring_buffer_duration_ms_{120};  // local change
 
   // Local change: inference task name per instance: mww, mww2, mww3, mww4
 
   const char *task_name_{"mww"};
 
   uint8_t features_step_size_;
+  uint16_t ring_buffer_duration_ms_{DEFAULT_RING_BUFFER_DURATION_MS};  // at most a second, see the schema
 
   // Audio frontend handles generating spectrogram features
   struct FrontendConfig frontend_config_;
@@ -158,7 +152,7 @@ class MicroWakeWord final : public Component
   // Used to send messages about the models' states to the main loop
   QueueHandle_t detection_queue_;
 
-  PinnedStaticTask inference_task_;  // local change: pinned to task_core_
+  StaticTask inference_task_;  // created pinned to task_core_ (local change)
 
   static void inference_task(void *params);
 

@@ -204,6 +204,7 @@ class VoiceAssistant final : public Component {
   void set_auto_gain(uint8_t auto_gain) { this->auto_gain_ = auto_gain; }
   void set_volume_multiplier(float volume_multiplier) { this->volume_multiplier_ = volume_multiplier; }
   void set_conversation_timeout(uint32_t conversation_timeout) { this->conversation_timeout_ = conversation_timeout; }
+  void set_tts_playback_start_timeout(uint32_t timeout) { this->tts_playback_start_timeout_ = timeout; }
   // Pre-roll patch
   void set_preroll_source(microphone::MicrophoneSource *source) { this->preroll_[OUTPUT_STREAM].source = source; }
   void set_wake_word_preroll(uint32_t ms) { this->preroll_ms_ = ms; }
@@ -268,9 +269,13 @@ class VoiceAssistant final : public Component {
 
   void set_state_(State state);
   void set_state_(State state, State desired_state);
+  /// Move to state, or only make it the desired state while the microphone is still stopping
+  void set_state_after_mic_stop_(State state);
+  /// Stop a playing or queued response and tell Home Assistant when the TTS stream is still open
+  void cancel_response_();
   bool start_udp_socket_();
   void signal_stop_();
-  void start_playback_timeout_();
+  void start_playback_timeout_(uint32_t timeout_ms);
 
   // Drains the exposed microphone audio and sends it to Home Assistant over the API in one loop() pass.
   void stream_api_audio_();
@@ -333,7 +338,7 @@ class VoiceAssistant final : public Component {
     Mutex lock;
   };
   PrerollHistory preroll_[MAX_STREAMS];
-  void record_preroll_(PrerollHistory &h, const std::vector<uint8_t> &data);
+  void record_preroll_(PrerollHistory &h, std::span<const uint8_t> data);
   bool preroll_armed_{false};
   // Stream selection patch
   microphone::MicrophoneSource *stream_live_[MAX_STREAMS]{};  // OUTPUT_STREAM: unused (mic_source_)
@@ -342,7 +347,7 @@ class VoiceAssistant final : public Component {
   int live_started_{-1};                                      // stream whose live source was started
   std::atomic<uint32_t> stream_last_data_ms_{0};
   std::atomic<bool> stream_fell_back_{false};
-  void write_stream_(int stream, const std::vector<uint8_t> &data);
+  void write_stream_(int stream, std::span<const uint8_t> data);
   // Set while the passive source forwards live audio, from the pre-roll copy until the
   // main source delivers its first chunk (no gap, no duplicate).
   std::atomic<bool> preroll_forwarding_{false};
@@ -380,6 +385,8 @@ class VoiceAssistant final : public Component {
 
   float volume_multiplier_;
   uint32_t conversation_timeout_;
+  // Keep in sync with TTS_PLAYBACK_START_TIMEOUT_DEFAULT in __init__.py.
+  uint32_t tts_playback_start_timeout_{15000};
 
   Configuration config_{};
 

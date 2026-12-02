@@ -84,14 +84,16 @@ void UsbAudio::start_() {
   this->speaker_->set_audio_stream_info(audio::AudioStreamInfo(16, 1, USB_RATE));
 
   // Microphone: 16 kHz mono into the ring (on the microphone's task). Kept running.
-  this->mic_->add_data_callback([this](const std::vector<uint8_t> &data) {
-    if (this->mic_ring_->write_without_replacement(data.data(), data.size(), 0, false) == 0 &&
+  this->mic_->add_data_callback([this](const microphone::AudioCapture &capture) {
+    if (this->mic_ring_->write_without_replacement(capture.data.data(), capture.data.size(), 0, false) == 0 &&
         usb_uac1_mic_open())
       this->st_ring_overflow_.fetch_add(1, std::memory_order_relaxed);
   });
   this->mic_->start();
 
-  this->serial_ = get_mac_address();
+  char mac[MAC_ADDRESS_BUFFER_SIZE];
+  get_mac_address_into_buffer(mac);
+  this->serial_ = mac;
   usb_uac1_config_t cfg{};
   cfg.vid = 0x303A;  // Espressif
   cfg.pid = 0x8000;
