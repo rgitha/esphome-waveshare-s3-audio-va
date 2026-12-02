@@ -40,6 +40,8 @@ streams (raw 0, raw 1) are exposed as microphones too. Type `sr` rather than
 `fd`: `fd`'s nonlinear processing lowered STT accuracy. `afe_mic_num: "1"` builds a
 single-mic front end for comparison tests.
 
+Diagram of all audio paths: [docs/audio.md](docs/audio.md).
+
 **Gain.** The "Mic" settings are for calls and USB audio; voice assist (wake words and
 speech-to-text) has its own, and only "Mic Mute" covers both. ES7210 gain is fixed at
 24 dB (`es7210_gain_db`). After the AFE the digital gain has two parts in HA. "Mic
