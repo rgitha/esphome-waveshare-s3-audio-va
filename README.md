@@ -81,12 +81,6 @@ mic audio and, on a wake-word start, sends `wake_word_preroll` (150 ms) of it
 ahead of the live audio. The log gives the level profile of that second per run.
 Too long and STT hears the end of the wake word.
 
-> **To do:** this patched copy is temporary. Once it has proven itself, the
-> pre-roll goes upstream (fork of esphome/esphome, branch from `dev`, the patch
-> ported with a test config, plus a docs PR for `wake_word_preroll`). When an
-> ESPHome release includes it, remove `components/voice_assistant/` and its
-> `external_components` entry here.
-
 **Replies.** Replies play through the media player (`speaker_source`), which
 also takes HTTP media and Sendspin. Music is ducked during a voice run. ESPHome
 ends a run if playback has not started within 2 s; `on_end` waits for the real
