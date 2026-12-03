@@ -16,7 +16,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Bump on every change: year.month.day.build
-  fw_version: "2026.12.2.6"
+  fw_version: "2026.12.3.1"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -695,8 +695,8 @@ external_components:
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
     components: [voice_assistant, micro_wake_word, usb_audio]
   # Intercom: VoIP Stack (SIP calls, RTP audio, board to board) by n-IA-hane, from our
-  # fork rgitha/esphome-voip-stack, v2026.11.0, pinned by commit
-  - source: github://rgitha/esphome-voip-stack@7722bcf45765ab55e35307846c1b26e2c4ec413e
+  # fork rgitha/esphome-voip-stack, v2026.11.0 + the ESPHome 2026.11 mic callback, pinned by commit
+  - source: github://rgitha/esphome-voip-stack@87ad439f5678282d1400044f0798dece7207a242
     components: [voip_stack]
 
 # Audio hardware: one shared I2S bus in 4-slot TDM at 48 kHz.

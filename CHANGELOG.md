@@ -2,6 +2,12 @@
 
 Firmware versions (`fw_version`, year.month.day.build), newest first.
 
+## 2026.12.3
+
+- **.1** voip_stack fork at 87ad439: its microphone callback uses ESPHome 2026.11's
+  interface (taken from n-IA-hane's dev branch), so the build has no deprecation warning
+  and keeps working after ESPHome 2027.5.0. No change in behaviour.
+
 ## 2026.12.2
 
 - **.6** (TEST, branch esphome-2026.11) Built with ESPHome 2026.11 (needed from now
