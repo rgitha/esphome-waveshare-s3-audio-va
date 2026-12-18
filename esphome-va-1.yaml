@@ -3,20 +3,19 @@
 # Based on github.com/sw3Dan/waveshare-s2-audio_esphome_voice.
 # Repository: github.com/rgitha/esphome-waveshare-s3-audio-va
 #
-# - Needs ESPHome 2026.11 or later and a secrets.yaml with wifi_ssid,
+# - Needs ESPHome 2026.11.2 or later and a secrets.yaml with wifi_ssid,
 #   wifi_password and api_key_esp32_audio_board.
 # - Tunables are at the top of substitutions; hardware and code constants
 #   at its end.
-# - How it works: README.md (Design notes). Version history: CHANGELOG.md.
-#   On every change: bump fw_version and add a CHANGELOG.md entry.
+# - How it works: docs/design.md.
 # ==============================================================================
 
 substitutions:
   device_name: esphome-va-1
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
-  # Bump on every change: year.month.day.build
-  fw_version: "2026.12.3.1"
+  # Semantic version: major.minor.patch
+  fw_version: "1.0.0"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -55,9 +54,9 @@ substitutions:
 
   # ---- Files ----------------------------------------------------------------
 
-  # Files in this repository (sounds/, models/, components/), pinned to a commit.
-  # After changing one of them, push it and set repo_ref to that commit.
-  repo_ref: 94b69cc2f3062cb5f279f981a2fb018fb73d4ce8
+  # Files in this repository (sounds/, models/, components/), pinned to the release tag.
+  # After changing one of them, push it and set repo_ref to that commit or a new tag.
+  repo_ref: v1.0.0
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -107,15 +106,6 @@ substitutions:
   wake_word_raw1: "true"        # wake word instance on BSS stream raw 1
   wake_word_output: "false"     # third instance on the unseparated output, for comparison only (with both above: model time exceeds the shared inference lock, overflows)
 
-# Pre-configured camera code
-# exposes UI controls to Homeassistant
-# ====================================
-#packages: # REMOTE (GIT)
-#  waveshare_camera_pkg: github://sw3Dan/waveshare-s2-audio_esphome_voice/waveshare_camera_pkg.yaml@main
-#packages: # LOCAL FILE
-#  dynamic-cam: !include
-#    file: waveshare_camera_pkg.yaml
-
 esphome:
   name: $device_name
   friendly_name: $friendly
@@ -124,7 +114,7 @@ esphome:
     name: "rgitha.va-afe" # author.name, required format
     version: $fw_version
   comment: "AFE dual-mic, ${fw_version}"
-  min_version: 2026.11.0 # copies and esphome-audio-stack use the 2026.11 microphone API
+  min_version: 2026.11.2 # copies and esphome-audio-stack use the 2026.11 microphone API
   on_boot:
     # Diagnostic (intercom): note every failed heap allocation (size, capabilities);
     # logged from the main loop (interval below), only when one happened
@@ -217,14 +207,10 @@ wifi:
   power_save_mode: none  # Disable power saving for better performance
   reboot_timeout: 10min  # Prevent unnecessary reboots
   on_connect:
-    - lambda: id(improv_ble_in_progress) = false;
     - script.execute: control_leds
     - component.update: intercom_endpoint  # Intercom: a new address
   on_disconnect:
     - script.execute: control_leds
-
-#network:
-#  enable_ipv6: true
 
 # Enable logging
 # Memory and health diagnostics (debug component), every 30 s
@@ -295,10 +281,6 @@ api:
 
   encryption:
     key: !secret api_key_esp32_audio_board
-
-#http_request:
-#  verify_ssl: false
-#  buffer_size_rx: 2048  # Reduces CPU load when streaming audio
 
 ota:
   - platform: esphome
@@ -816,6 +798,7 @@ adaptive_volume:
   enable:
     name: Adaptive volume reduction
     entity_category: config
+    restore_mode: RESTORE_DEFAULT_ON
   offset:
     name: Adaptive volume trim
     mode: slider
@@ -1014,7 +997,7 @@ voip_stack:
         id(call_peer) = peer;
         id(call_peer_muted) = false;
     - script.execute: intercom_send_mute  # the other side learns if this side is muted
-    - script.execute: {id: call_wake_words, in_call: true}
+    - script.execute: {id: call_wake_words, mode: 2}
     - script.execute: {id: call_ram_log, stage: "connected"}
     - script.execute: call_ring_stop
     - script.execute: call_connect_flash
@@ -1035,7 +1018,7 @@ voip_stack:
     - script.execute: call_ring_stop
     - script.execute: control_leds
   on_idle:
-    - script.execute: {id: call_wake_words, in_call: false}
+    - script.execute: {id: call_wake_words, mode: 0}
     - script.execute: {id: call_ram_log, stage: "idle"}
     - script.execute: call_mode_end
     - script.execute: call_ram_idle_later
@@ -1229,18 +1212,23 @@ micro_wake_word:
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu
-      #- model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/refs/heads/main/microwakeword/models/v2/kenobi.json
-      #  id: kenobi
       - model: ${mww_models_url}/hey_jarvis.json
         id: hey_jarvis
-      #- model: hey_mycroft
-      #  id: hey_mycroft
+      - model: ${mww_models_url}/hey_mycroft.json
+        id: hey_mycroft
+      - model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/5b0ad54657becb45153a7db7dc73229eaaea5e09/microwakeword/models/v2/kenobi.json
+        id: kenobi
       - model: ${repo_url}/models/stop.json # beta 20241017.5 (release "stop")
         id: stop
         internal: true
         probability_cutoff: 0.75 # model default 0.50 false-triggered on residual TTS echo
-      # Intercom: "hangup nabu" ends a connected call; the only wake word on during
-      # it (models/NOTICE.md). Last in the list of mww and mww_b (the 1 s sync matches by position).
+      # Intercom: "answer nabu" answers a ringing call and "hangup nabu" ends a connected
+      # call; while the call rings or is connected that one replaces Home Assistant's wake
+      # words (models/NOTICE.md). Last in the list of mww and mww_b, answer before hangup
+      # (the 1 s sync matches by position; earlier models unload before later ones load).
+      - model: ${repo_url}/models/answer_nabu.json
+        id: answer
+        internal: true
       - model: ${repo_url}/models/hangup_nabu.json
         id: hangup
         internal: true
@@ -1267,18 +1255,23 @@ micro_wake_word:
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu_b
-      #- model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/refs/heads/main/microwakeword/models/v2/kenobi.json
-      #  id: kenobi
       - model: ${mww_models_url}/hey_jarvis.json
         id: hey_jarvis_b
-      #- model: hey_mycroft
-      #  id: hey_mycroft
+      - model: ${mww_models_url}/hey_mycroft.json
+        id: hey_mycroft_b
+      - model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/5b0ad54657becb45153a7db7dc73229eaaea5e09/microwakeword/models/v2/kenobi.json
+        id: kenobi_b
       - model: ${repo_url}/models/stop.json # beta 20241017.5 (release "stop")
         id: stop_b
         internal: true
         probability_cutoff: 0.75 # model default 0.50 false-triggered on residual TTS echo
-      # Intercom: "hangup nabu" ends a connected call; the only wake word on during
-      # it (models/NOTICE.md). Last in the list of mww and mww_b (the 1 s sync matches by position).
+      # Intercom: "answer nabu" answers a ringing call and "hangup nabu" ends a connected
+      # call; while the call rings or is connected that one replaces Home Assistant's wake
+      # words (models/NOTICE.md). Last in the list of mww and mww_b, answer before hangup
+      # (the 1 s sync matches by position; earlier models unload before later ones load).
+      - model: ${repo_url}/models/answer_nabu.json
+        id: answer_b
+        internal: true
       - model: ${repo_url}/models/hangup_nabu.json
         id: hangup_b
         internal: true
@@ -1306,18 +1299,18 @@ micro_wake_word:
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu_c
-      #- model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/refs/heads/main/microwakeword/models/v2/kenobi.json
-      #  id: kenobi
       - model: ${mww_models_url}/hey_jarvis.json
         id: hey_jarvis_c
-      #- model: hey_mycroft
-      #  id: hey_mycroft
+      - model: ${mww_models_url}/hey_mycroft.json
+        id: hey_mycroft_c
+      - model: https://raw.githubusercontent.com/formatBCE/Respeaker-Lite-ESPHome-integration/5b0ad54657becb45153a7db7dc73229eaaea5e09/microwakeword/models/v2/kenobi.json
+        id: kenobi_c
       - model: ${repo_url}/models/stop.json # beta 20241017.5 (release "stop")
         id: stop_c
         internal: true
         probability_cutoff: 0.75 # model default 0.50 false-triggered on residual TTS echo
-      # (no "hangup nabu" here: this instance does not run during a call; it is last in
-      # the other two lists, so the 1 s sync is unaffected)
+      # (no "answer nabu" or "hangup nabu" here: this instance does not run during a
+      # call; they are last in the other two lists, so the 1 s sync is unaffected)
     vad:
       model: ${mww_models_url}/vad.json
       probability_cutoff: 0.1 # was 0.2: rejected a real "Okay Nabu" said over music
@@ -1694,10 +1687,6 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'true'
-  - id: improv_ble_in_progress
-    type: bool
-    restore_value: no
-    initial_value: 'false'
   - id: voice_assistant_phase
     type: int
     restore_value: no
@@ -1784,7 +1773,7 @@ script:
                 then:
                   # Intercom: call mode (ringing, calling, in a call): no voice assistant.
                   # Calling out: "Stop" cancels (other wake words ignored). Ringing: "Stop"
-                  # declines, a wake word answers. In a call: a wake word hangs up.
+                  # declines, "answer nabu" answers. In a call: "hangup nabu" hangs up.
                   - if:
                       condition:
                         lambda: return id(phone).is_calling();
@@ -1806,7 +1795,13 @@ script:
                                     - voip_stack.decline_call: phone
                                     - script.execute: call_ring_stop
                                   else:
-                                    - voip_stack.answer_call: phone
+                                    # only "answer nabu" answers a ringing call
+                                    - if:
+                                        condition:
+                                          lambda: return strcasecmp(wake_word.c_str(), "answer nabu") == 0;
+                                        then:
+                                          - logger.log: "Answer Nabu: answering"
+                                          - voip_stack.answer_call: phone
                             else:
                               - if:
                                   condition:
@@ -1979,7 +1974,6 @@ script:
           const bool wifi_connected = id(wifi_id).is_connected();
           const bool api_connected  = id(api_id).is_connected();
           const bool ringing        = id(timer_ringing).state;
-          const bool improv_ble     = id(improv_ble_in_progress);
           const bool init_progress  = id(init_in_progress);
           const int  phase          = id(voice_assistant_phase);
 
@@ -1994,10 +1988,6 @@ script:
           // Colours: blue/violet = mic streaming to HA; warm white = the device's
           // turn; white = information (volume, timers, unmute); amber = mic off;
           // red = a problem.
-          if (improv_ble) {                          // Provisioning
-            set("Breathe 2.4s", 1.0, 1.0, 1.0);      // white, slow pulse
-            return;
-          }
           if (init_progress) {                       // Boot/init
             if (wifi_connected) set("Rainbow Slow", 0.9, 0.1, 0.85); else set("Rainbow Slow", 1.0, 0.1, 0.1);
             return;
@@ -2182,18 +2172,28 @@ script:
           }
           ESP_LOGI("intercom", "Calling %s (after the voice command)", dest.c_str());
           id(phone).call(dest);
-  # Connected call: only "hangup nabu" listens. Home Assistant's wake words are suspended
-  # (not disabled: nothing is saved to flash, so after a restart mid-call they are back)
+  # Call wake words. mode 0: no call, Home Assistant's wake words. mode 1: ringing (no
+  # auto answer), only "answer nabu" (and "Stop", call_ring_start). mode 2: connected,
+  # only "hangup nabu". Home Assistant's wake words are suspended, not disabled: nothing
+  # is saved to flash, so after a restart mid-call they are back. Each model's memory is
+  # freed when it is suspended or disabled; earlier models in the list go first.
   - id: call_wake_words
     parameters:
-      in_call: bool
+      mode: int
     then:
       - lambda: |-
           for (auto *m : {id(mww), id(mww_b), id(mww_c)})
             for (auto *w : m->get_wake_words())
               if (!w->get_internal_only())
-                w->set_suspended(in_call);
-          if (in_call) {
+                w->set_suspended(mode != 0);
+          if (mode == 1) {
+            id(answer)->enable();
+            id(answer_b)->enable();
+          } else {
+            id(answer)->disable();
+            id(answer_b)->disable();
+          }
+          if (mode == 2) {
             id(hangup)->enable();
             id(hangup_b)->enable();
           } else {
@@ -2259,7 +2259,8 @@ script:
       - script.execute: {id: call_ram_log, stage: "idle + 10 s"}
 
   # Intercom: incoming call ringing. With auto answer the call opens at once
-  # (on_in_call follows); otherwise the ring sound repeats and "Stop" is listened for.
+  # (on_in_call follows); otherwise the ring sound repeats and "Stop" and "answer nabu"
+  # are listened for.
   - id: call_ring_start
     then:
       - if:
@@ -2269,6 +2270,7 @@ script:
             - micro_wake_word.enable_model: stop
             - micro_wake_word.enable_model: stop_b
             - micro_wake_word.enable_model: stop_c
+            - script.execute: {id: call_wake_words, mode: 1}
             - mixer_speaker.apply_ducking:
                 id: media_mixing_input
                 decibel_reduction: 10
@@ -2282,6 +2284,11 @@ script:
 
   - id: call_ring_stop
     then:
+      # Ringing over: "answer nabu" off now (Home Assistant's wake words come back at
+      # idle, so the two are never loaded together)
+      - lambda: |-
+          id(answer)->disable();
+          id(answer_b)->disable();
       - if:
           condition:
             switch.is_off: timer_ringing
@@ -2498,23 +2505,24 @@ select:
       # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
       # False Accepts per Hour values are tested against all units and channels from the Dinner Party Corpus.
       # These cutoffs apply only to the specific models included in the firmware: okay_nabu@20241226.3, hey_jarvis@v2, hey_mycroft@v2
+      # (Kenobi keeps its own cutoff, 0.9)
       lambda: |-
         if (x == "Slightly sensitive") {
           id(okay_nabu).set_probability_cutoff(217);    // 0.85 -> 0.000 FAPH on DipCo (Manifest's default)
           //id(hey_jarvis).set_probability_cutoff(247);   // 0.97 -> 0.563 FAPH on DipCo (Manifest's default)
           id(hey_jarvis).set_probability_cutoff(247);
-          //id(hey_mycroft).set_probability_cutoff(253);  // 0.99 -> 0.567 FAPH on DipCo
+          id(hey_mycroft).set_probability_cutoff(253);  // 0.99 -> 0.567 FAPH on DipCo
         } else if (x == "Moderately sensitive") {
           id(okay_nabu).set_probability_cutoff(176);    // 0.69 -> 0.376 FAPH on DipCo
           //id(hey_jarvis).set_probability_cutoff(235);   // 0.92 -> 0.939 FAPH on DipCo
           id(hey_jarvis).set_probability_cutoff(200);
-          //id(hey_mycroft).set_probability_cutoff(242);  // 0.95 -> 1.502 FAPH on DipCo (Manifest's default)
+          id(hey_mycroft).set_probability_cutoff(242);  // 0.95 -> 1.502 FAPH on DipCo (Manifest's default)
         } else if (x == "Very sensitive") {
           id(okay_nabu).set_probability_cutoff(50);
           //id(okay_nabu).set_probability_cutoff(143);    // 0.56 -> 0.751 FAPH on DipCo
           //id(hey_jarvis).set_probability_cutoff(212);   // 0.83 -> 1.502 FAPH on DipCo
           id(hey_jarvis).set_probability_cutoff(100);
-          //id(hey_mycroft).set_probability_cutoff(237);  // 0.93 -> 1.878 FAPH on DipCo
+          id(hey_mycroft).set_probability_cutoff(237);  // 0.93 -> 1.878 FAPH on DipCo
         }
   - platform: logger
     id: logger_select
@@ -2761,39 +2769,6 @@ number:
       agc_min_gain: 18
       agc_max_gain: 36
 
-  # Disabled: Home Assistant ignores auto gain / noise suppression sent by ESPHome satellites.
-#  - platform: template
-#    id: va_auto_gain
-#    name: "VA Auto Gain"
-#    entity_category: config
-#    min_value: 1
-#    max_value: 31
-#    step: 1
-#    restore_value: true
-#    initial_value: 16
-#    set_action:
-#      - lambda: |-
-#          id(va).set_auto_gain(x);   // adjust auto gain on the fly
-#      - logger.log:
-#          format: "[VA] Set auto gain to %.0f"
-#          args: ["x"]
-
-#  - platform: template
-#    id: va_noise_suppression
-#    name: "Noise Suppression"
-#    entity_category: config
-#    min_value: 0
-#    max_value: 4
-#    step: 1
-#    restore_value: true
-#    initial_value: 4
-#    set_action:
-#      - lambda: |-
-#          id(va).set_noise_suppression_level(x);   // adjust noise suppression on the fly
-#      - logger.log:
-#          format: "[VA] Set noise suppression to %.0f"
-#          args: ["x"]
-
   # Output boost over the media player volume (see the boost substitutions)
   - platform: template
     id: music_boost
@@ -2954,6 +2929,7 @@ sensor:
   - platform: template
     id: battery_voltage
     name: "Battery voltage"
+    disabled_by_default: true
     unit_of_measurement: "V"
     accuracy_decimals: 2
     device_class: voltage
@@ -2964,6 +2940,7 @@ sensor:
   - platform: template
     id: battery_level
     name: "Battery level"
+    disabled_by_default: true
     unit_of_measurement: "%"
     device_class: battery
     accuracy_decimals: 0

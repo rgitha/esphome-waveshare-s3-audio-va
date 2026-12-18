@@ -1,174 +1,132 @@
-# esphome-waveshare-s3-audio-va
+# Voice assistant for the Waveshare ESP32-S3-AUDIO-Board
 
-ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
+This firmware for the Waveshare ESP32-S3-AUDIO-Board has several features that aim to make it one of the best voice assistants out there for Home Assistant.
 
-| File | What |
+## Features
+
+- **Echo cancellation** lets it hear your voice even during music playback, replies and timers.
+- **Dual-mic beamforming** will separate your voice from a noise source in the room such as a TV. With a noise source, the default voice assistant missed the wake word 3 times out of 4, but this caught it all 4 times.
+- **Adaptive volume:** automatically adjusts its output volume depending on room noise conditions once you set the required level. You never have to touch the volume slider again from the quietest night to the busiest day - it adjusts to a comfortable level automatically.
+- **Sendspin media player:** supports Sendspin multi-room audio so you can play and control media from Music Assistant.
+- **PC audio:** you can hook the device up to a PC to use it as a PC speaker and mic - you get all the benefits of the echo cancellation, beamforming and adaptive volume control for your PC. It even continues working as a voice assistant.
+- **Intercom:** with two or more of these units, you can directly make an intercom call from one to the other using just your voice to initiate. “Call Kitchen” will directly connect audio to the Kitchen device. Auto answer feature available too. Echo cancellation, beamforming and adaptive volume apply to intercom calls too. Names can be customized and multiple names can be assigned to one unit using HA helpers. Answer an incoming call, reject it or hang up an ongoing call using dedicated wake words.
+- **Speak without pausing:** with wake chime off, you can speak continuously without pausing after the wake word - the firmware buffers and sends pre-roll audio to STT.
+- **Smooth light animations:** the LED ring is animated smoothly, even transitioning smoothly from one animation to the next as you use the device. Makes it feel polished and reliable.
+- **Timers and alarm clock** supported.
+- **Battery level** for devices in which you have installed the battery.
+
+## Note
+
+- **Battery (optional):** the board reports battery voltage and level only after a small hardware change. Bridge resistor position R78 from pad 1 to pad 3, so the battery divider reaches GPIO6. Without this change, leave the two battery sensors disabled in Home Assistant.
+- **Camera and display connectors:** not used by this firmware.
+
+## Install
+
+**Requirements**
+
+- A current Home Assistant release. Home Assistant 2026.10 or later is recommended; older releases are untested.
+- ESPHome 2026.11.2 or later
+
+**Steps**
+
+1. Copy `esphome-va-1.yaml` from the v1.0.0 release into your ESPHome configuration folder. Give the file the name of the board, for example `kitchen.yaml`.
+2. At the top of the file, set `device_name` (lowercase letters, digits and hyphens) and `friendly` (the name shown in Home Assistant). The device name is also the board’s name for calls: `kitchen` becomes KITCHEN and `esphome-va-2` becomes VA2.
+3. Add these entries to your `secrets.yaml`: `wifi_ssid`, `wifi_password` and `api_key_esp32_audio_board`. The key is 32 random bytes in base64; the ESPHome Device Builder makes one automatically for every new device.
+4. Install over USB the first time. Hold the BOOT button while you plug the board into your computer, then choose Install and “Plug into this computer”.
+5. Home Assistant finds the board on your network - add it.
+6. In the board’s device page in Home Assistant, choose the wake words and the voice assistant pipelines.
+
+NOTE: Since the USB port is configured for PC audio, you cannot use it as a serial port. Firmware updates and logs can be done over Wi-Fi. If Wi-Fi fails for any reason, you can still put it into USB upload mode by holding down the BOOT button as you power it on.
+
+**Additional setup for Intercom calls -**
+
+1. For every board, open Settings, Devices and services, ESPHome, the board, Configure, and turn on “Allow the device to perform Home Assistant actions”.
+2. Create a new automation in Home Assistant, choose Edit in YAML and paste `home-assistant/intercom-automation.yaml`.
+3. (Optional) For using names other than the device names, create a Text helper named “Intercom names”, for example `VA1: kitchen, alpha; VA2: bedroom`.
+
+## Using the board
+
+The defaults suit most rooms, so the board works well without any changes. The settings below are on the board’s device page in Home Assistant.
+
+**Talking to the voice assistant**
+
+- Say “Okay Nabu”, “Hey Jarvis”, “Hey Mycroft” or “Kenobi” (chosen in Home Assistant), then your command.
+- Say “Stop” to cancel a reply or silence a ringing timer or alarm.
+
+**Settings**
+
+| Setting | What it does | Default |
+|---|---|---|
+| Adaptive volume reduction | Turns all sound down in a quieter room | On |
+| Adaptive volume trim | Tweaks the target output level, -6 to +6 dB | 0 dB |
+| Music boost | Tweaks only the music and PC audio compared to replies, -6 to +6 dB | +6 dB |
+| Mic Gain Voice Assist | Microphone level for the wake word and speech-to-text, 0 to 15 dB | 15 dB |
+| Mic Gain | Microphone level for intercom calls and PC audio, 18 to 36 dB | 33 dB |
+| Mic Gain AGC | Control Mic Gain automatically - applied for intercom calls and PC audio only. STT normalizes levels internally anyway. | Off |
+| Mic Noise Suppression | Removes steady noise from calls and PC audio: Off, Mild, Medium or Aggressive | Medium |
+| Mic Mute | Mutes the microphones for everything | Off |
+| Night mode | Dims the LED ring to its night brightness | Off |
+| Intercom auto answer | Answers incoming calls at once | On |
+| Intercom do not disturb | Declines incoming calls | Off |
+| Alarm on and Alarm action | Turns the alarm on, and chooses sound, event or both | Off, sound |
+
+**Device Buttons**
+
+| Button | Press |
 |---|---|
-| `esphome-va-1.yaml` | The device configuration |
-| `CHANGELOG.md` | Firmware version history |
-| `sounds/` | Chimes made by `make_chimes.py`, and Voice PE sounds |
-| `models/` | The "Stop" and "hangup nabu" wake word models |
-| `components/voice_assistant/` | ESPHome's voice_assistant with the wake-word pre-roll and STT stream selection |
-| `components/micro_wake_word/` | ESPHome's micro_wake_word allowing several instances (wake word on each BSS stream) |
-| `components/usb_audio/` | The board as a USB audio device (speaker and microphone for a PC) |
-| `home-assistant/` | The Home Assistant automation for the intercom |
-| `patches/` | The changes in both copies as patches against ESPHome (`BASE`), and `regen.sh` |
+| Key1 | Volume down |
+| Key2 | Hangs up a call, silences a ringing timer or alarm, otherwise play or pause |
+| Key3 | Volume up |
 
-The YAML needs ESPHome 2026.11 or later and a `secrets.yaml` with `wifi_ssid`,
-`wifi_password` and `api_key_esp32_audio_board` (ignored by git). Tunables are
-at the top of `substitutions`. The patched voice_assistant and micro_wake_word are
-loaded from this repository's `components/` at `repo_ref`, like the sounds and the
-stop model.
+**LED ring**
 
-**Patches.** `patches/<component>.patch` holds our changes to each copy against the
-ESPHome version in `patches/BASE`. After changing a copy, run `patches/regen.sh diff`
-and commit the patch with it. To move to a newer ESPHome, `patches/regen.sh apply
-<version>` merges our changes onto that release (three-way; conflicts are left as
-markers and listed); build and test, then set `BASE` to that version and run `diff`.
-A part that upstream has taken over shows up as a conflict or an empty change: drop
-it from the copy. Needs bash and git.
+<table>
+  <tr><th>State</th><th>Ring</th></tr>
+  <tr><td colspan="2" bgcolor="#e0e0e0"><b>Voice assistant: blue, violet, warm white</b></td></tr>
+  <tr><td>Woken and listening</td><td>Blue</td></tr>
+  <tr><td>Hearing your voice</td><td>Violet pulse</td></tr>
+  <tr><td>Thinking</td><td>Warm white spinning</td></tr>
+  <tr><td>Replying / Announcement</td><td>Warm white pulse</td></tr>
+  <tr><td colspan="2" bgcolor="#e0e0e0"><b>Intercom calls: cyan</b></td></tr>
+  <tr><td>Incoming call</td><td>Cyan pulse</td></tr>
+  <tr><td>Calling out</td><td>Cyan spinning</td></tr>
+  <tr><td>In a call</td><td>Steady cyan</td></tr>
+  <tr><td>&nbsp;&nbsp;In a call: other side muted</td><td>&nbsp;&nbsp;Cyan slow spin</td></tr>
+  <tr><td>&nbsp;&nbsp;In a call: mic muted</td><td>&nbsp;&nbsp;Pilot LED amber</td></tr>
+  <tr><td>&nbsp;&nbsp;In a call: timer or announcement waiting</td><td>&nbsp;&nbsp;Pilot LED warm white</td></tr>
+  <tr><td colspan="2" bgcolor="#e0e0e0"><b>System: white, red, green</b></td></tr>
+  <tr><td>Idle</td><td>Dim white pilot LED; dim amber when muted</td></tr>
+  <tr><td>Timer running / ringing</td><td>White countdown / white pulse</td></tr>
+  <tr><td>Volume change</td><td>White; the number of LEDs shows the volume</td></tr>
+  <tr><td>Error, not ready or Home Assistant disconnected</td><td>Steady red</td></tr>
+  <tr><td>Booting</td><td>Rainbow</td></tr>
+  <tr><td>Firmware update</td><td>Green; bright green shows progress percentage; red if the update fails</td></tr>
+</table>
 
-## Design notes
+**PC audio**
 
-**Audio path.** [esphome-audio-stack](https://github.com/rgitha/esphome-audio-stack)
-(fork of n-IA-hane/esphome-audio-stack) runs the ES7210 mics and
-the ES8311 codec as 48 kHz 4-slot TDM: slot 0 right mic, 2 left mic, 1 speaker
-reference. Espressif's AFE (type `sr`, `low_cost`, AGC off) does echo
-cancellation and dual-mic separation (BSS). Its output (the unseparated,
-echo-cancelled stream) is the default voice assistant mic; the two separated
-streams (raw 0, raw 1) are exposed as microphones too. Type `sr` rather than
-`fd`: `fd`'s nonlinear processing lowered STT accuracy. `afe_mic_num: "1"` builds a
-single-mic front end for comparison tests.
+Plug the board into a PC and choose it as the speaker and microphone. PC sound follows the PC’s volume and mute.
 
-Diagram of all audio paths: [docs/audio.md](docs/audio.md).
+**Calls**
 
-**Gain.** The "Mic" settings are for calls and USB audio; voice assist (wake words and
-speech-to-text) has its own, and only "Mic Mute" covers both. ES7210 gain is fixed at
-24 dB (`es7210_gain_db`). After the AFE the digital gain has two parts in HA. "Mic
-Gain Voice Assist" (0 to 15 dB, default 15) is for the wake words and speech-to-text:
-speech at arm's length to 2 m reaches about -27 dBFS. "Mic Gain" (18 to 36 dB, default
-33) is for calls and USB audio, with peaks limited at -1 dBFS. With "Mic Gain AGC" on,
-a slow leveller takes over, starting from that value: it lifts quiet talk (about 3
-dB/s) and turns a raised voice down quickly (10 dB/s), towards speech at about -14
-dBFS, anywhere from 18 to 36 dB. It holds its gain in pauses and while the speaker
-plays (the other side of a call, replies, music), so it does not raise background
-noise or echo. The diagnostic "Mic Gain Applied" (disabled by default) shows the gain
-in use. "Mic Noise Suppression" (Off, Mild, Medium, Aggressive; Medium by default)
-removes steady noise such as fans or hum from calls and USB audio, also under speech,
-before the gain; it adds 10 ms of delay. Espressif's own AGC is not used: it did
-little to lift quiet talk, and calls stuttered while it ran.
+Say “Okay Nabu, call VA2” (or “ring” or “phone”) to place a call. The other board rings - it can be answered by saying “Answer Nabu” or it answers by itself if auto answer is on. “Stop” rejects the incoming call. “Hang up Nabu” or Key2 ends an ongoing call. “Answer Nabu” and “Hang up Nabu” are fixed for calls, whichever wake word you choose.
 
-**Direction of arrival.** A test on branch `doa-probe` estimates the talker's
-direction from the two mics (about ±5° ahead, 10-15° to the sides); left there, as 7
-LEDs are too coarse to show it well.
+During a call the assistant is off. HA announcements wait in a queue (up to 3) until the call ends. Any timer that finishes during a call rings after the call. Music is paused and PC audio is silenced during calls.
 
-**Wake words.** okay_nabu and hey_jarvis, plus "stop" (cutoff 0.75; 0.50
-false-triggered on residual TTS echo). One micro_wake_word instance on each
-separated stream (raw 0 on core 0, raw 1 on core 1, 500 ms audio buffer); with a
-talker or TV in the room, one of them usually keeps the voice when the
-unseparated output does not. The first detection acts, and STT gets the stream
-that fired, with that stream's pre-roll; continued conversation keeps the last
-stream, a start without a wake word uses the output. Fixed test parameters (AFE mode,
-echo filter length, AFE VAD, which instances run) are at the end of the
-substitutions. "Stop" is on from the end of a command
-until its reply has played, and while a timer rings. Saying it while a reply
-is pending cancels the reply.
+**Fine tuning**
 
-**Pre-roll.** micro_wake_word fires a few hundred ms after the wake word ends,
-so a command said straight after it lost its first syllable. The patched
-voice_assistant (`components/`, from ESPHome 2026.11.2) keeps the last second of
-mic audio and, on a wake-word start, sends `wake_word_preroll` (150 ms) of it
-ahead of the live audio. The log gives the level profile of that second per run.
-Too long and STT hears the end of the wake word.
+Tunable values are at the top of `substitutions` in the YAML file, each with a comment. How the audio works is in [docs/audio.md](docs/audio.md) and the design notes in [docs/design.md](docs/design.md).
 
-**Replies.** Replies play through the media player (`speaker_source`), which
-also takes HTTP media and Sendspin. Music is ducked during a voice run. ESPHome
-ends a run if playback has not started within 2 s; `on_end` waits for the real
-end of playback, so LEDs, ducking and adaptive volume follow the audio.
+## Licence
 
-**Adaptive volume.** [esphome-adaptive-volume](https://github.com/rgitha/esphome-adaptive-volume):
-the HA volume slider is the level for a loud room; in a quieter room all sound
-is turned down through the codec master volume, so the slider never moves.
-Attenuation A = clamp(S − room noise − C, 0, max). S is the speaker-to-mic path
-gain plus the analogue gain: during each reply the speaker reference (the ES8311
-output looped back into the ES7210, −24 dB divider and a ~3 kHz low-pass on the
-board) and mic 1 are compared per frequency (cross-spectrum), so S does not
-depend on what is played or which TTS voice, and talking during a reply does not
-bias it (median of the last 5, stored in flash). C is how far above the room
-replies should be: the loudness constant (29 dB) plus the "Adaptive volume
-trim" (−6..+6), for sound assumed 46 dB below full scale at the reference
-(typical speech). Room noise is measured on the AFE output before any digital
-gain. Switch "Adaptive volume reduction", sensor "Adaptive reduction level".
-Diagnostics: Room noise and Echo reduction (enabled); Speaker path gain (and per
-reply) disabled by default.
+This repository is MIT licensed, except the C++ files of `components/voice_assistant` and `components/micro_wake_word`. Those files are derived from ESPHome’s components and stay under GPLv3. esphome-adaptive-volume is licensed as GPL v3.
 
-**Boost.** Music and PC audio over USB play louder than replies by the "Music boost"
-(HA, −6..+6 dB in 3 dB steps, default +6). Replies, HA announcements, chimes and
-timers play at the same level, with no boost. The boost is added in the audio stack's
-output gain after the mixer (stack fork, `set_output_boost_db()`): total = media
-player volume + adaptive reduction + boost, capped at 0 dBFS, so near full volume a
-boost has less effect. Independent of adaptive volume.
+Espressif’s speech libraries (ESP-SR) come under Espressif’s own licence.
 
-**Intercom.** Calls between satellites, board to board, with
-[esphome-voip-stack](https://github.com/n-IA-hane/esphome-voip-stack) (our fork
-[rgitha/esphome-voip-stack](https://github.com/rgitha/esphome-voip-stack); SIP and RTP,
-16 kHz). Paste `home-assistant/intercom-automation.yaml` into a Home Assistant
-automation (its header explains the setup), then say "Okay Nabu, call VA2" (also
-"ring", "phone"; the names come from the device names, more in the "Intercom names"
-helper). The called board rings; it answers with the wake word, or at once with
-"Intercom auto answer" (on by default), and "Stop" declines. "Hang up nabu" or Key2
-ends a call. During a call there is no assistant: announcements wait (up to 3), a
-finished timer rings after the call, music pauses, and only "hang up nabu" listens.
-A call that does not connect or is lost is announced by Home Assistant.
+## Credits
 
-**USB audio.** The USB-C port makes the board a USB speaker and microphone for a PC
-(USB Audio Class 1.0, no driver). PC sound plays through the board's speaker with the
-same echo cancellation as replies and music, following the PC's volume and mute; the
-PC gets the board's echo-cancelled microphone. During an intercom call the PC sound is
-20 dB quieter while the call is placed or rings and silent once connected, and the PC's
-microphone gets silence. The port is no longer a serial
-console: logs and updates go over Wi-Fi (to recover a board, hold BOOT while plugging
-it in).
+- [n-IA-hane](https://github.com/n-IA-hane): ESPHome Audio Stack and VoIP Stack, used here through the forks [rgitha/esphome-audio-stack](https://github.com/rgitha/esphome-audio-stack) and [rgitha/esphome-voip-stack](https://github.com/rgitha/esphome-voip-stack).
+- [microWakeWord](https://github.com/kahrendt/microWakeWord) by Kevin Ahrendt: wake word engine and models.
+- [Home Assistant Voice PE](https://github.com/esphome/home-assistant-voice-pe): timer, wake and error sounds.
 
-**Sendspin.** Synchronized multi-room audio as on Voice PE. The ES8311 output
-delay is unknown, so the Sendspin static delay is adjustable from the server.
-
-**LEDs** (7, index 0 almost opposite the USB port, then anticlockwise seen
-from the speaker side):
-
-Blue or violet means the microphone is streaming to HA; nothing else uses blue.
-
-| State | Ring |
-|---|---|
-| Idle | Pilot LED dim white; dim amber when the mic is muted |
-| Woken / HA hears your voice | Steady blue / violet pulse |
-| Thinking | Warm white comet spinning clockwise: full head, tail fading round the ring |
-| Reply coming / replying | Warm white slow pulse / faster pulse |
-| Timer running / ringing | White countdown / white pulse |
-| Volume change | White, number of LEDs = volume level |
-| Mute / unmute | Amber flash / white flash |
-| Error, not ready, HA disconnected | Steady red |
-| Wi-Fi provisioning | White slow pulse |
-| Booting | Rainbow |
-| Firmware update | Green: dim ring, bright fill growing clockwise; red on failure |
-
-States flow into each other with clockwise motion (fills, the spin, emptying into
-the pilot) and colour blends in linear light; `led_transition_ms` sets the pace.
-Night mode caps the LED brightness only.
-
-**Pinned sources.** All external code and files are pinned to commits or published
-versions: the audio stack fork, adaptive volume and the voip stack fork by commit,
-sounds and the stop and hangup nabu models from this repository at `repo_ref`, the
-other wake word models from a commit of esphome/micro-wake-word-models. The patched
-voice_assistant and micro_wake_word come from `components/` here, also at `repo_ref`.
-After changing a sound or model, push it and set `repo_ref` to that commit.
-
-**Battery.** Read on GPIO6, which needs a hardware change: R78 bridged from pad
-1 to pad 3, so the R2/R11 divider reaches GPIO6 (the camera keeps GPIO1).
-Reported every 5 min as the median of 10 readings.
-
-## License
-
-MIT, except the C++ files of `components/voice_assistant` and
-`components/micro_wake_word`: they are copies of ESPHome's components with local
-changes and stay under GPLv3, as in ESPHome. See [LICENSE](LICENSE).
+This project is not affiliated with Waveshare or Espressif.
