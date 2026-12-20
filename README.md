@@ -2,10 +2,11 @@
 
 <p align="center">
   <img src="docs/images/esp32-s3-audio-board.jpg" alt="Waveshare ESP32-S3-AUDIO-Board" width="400"><br>
-  <a href="https://www.waveshare.com/esp32-S3-audio-board.htm">Waveshare ESP32-S3-AUDIO-Board</a><br>
+  <a href="https://www.waveshare.com/esp32-S3-audio-board.htm">Waveshare ESP32-S3-AUDIO-Board</a><br><br>
 </p>
-<br>
-This **ESPHome firmware** for the **Waveshare ESP32-S3-AUDIO-Board** has several features that aim to make it one of the **best voice assistants out there for Home Assistant**.
+
+
+This **ESPHome firmware** for the **Waveshare ESP32-S3-AUDIO-Board** has several features that aim to make it the **best voice assistant for Home Assistant**.
 
 ## Features
 
