@@ -3,7 +3,6 @@
 <p align="center">
   <img src="docs/images/esp32-s3-audio-board.jpg" alt="Waveshare ESP32-S3-AUDIO-Board" width="400"><br>
   <a href="https://www.waveshare.com/esp32-S3-audio-board.htm">Waveshare ESP32-S3-AUDIO-Board</a><br>
-  <sub><i>Photo: Waveshare, Apache 2.0</i></sub>
 </p>
 
 This firmware for the Waveshare ESP32-S3-AUDIO-Board has several features that aim to make it one of the best voice assistants out there for Home Assistant.
@@ -125,7 +124,9 @@ Tunable values are at the top of `substitutions` in the YAML file, each with a c
 
 ## Licence
 
-This repository is MIT licensed, except the C++ files of `components/voice_assistant` and `components/micro_wake_word`. Those files are derived from ESPHome’s components and stay under GPLv3. esphome-adaptive-volume is licensed as GPL v3.
+This repository is MIT licensed, except the C++ files of `components/voice_assistant` and `components/micro_wake_word`. Those files are derived from ESPHome’s components and stay under GPLv3. esphome-adaptive-volume is licensed as GPL v3. 
+
+Photo: Waveshare, Apache 2.0
 
 Espressif’s speech libraries (ESP-SR) come under Espressif’s own licence.
 
