@@ -1,5 +1,11 @@
 # Voice assistant for the Waveshare ESP32-S3-AUDIO-Board
 
+<p align="center">
+  <img src="docs/images/esp32-s3-audio-board.jpg" alt="Waveshare ESP32-S3-AUDIO-Board" width="400"><br>
+  <a href="https://www.waveshare.com/esp32-S3-audio-board.htm">Waveshare ESP32-S3-AUDIO-Board</a><br>
+  <sub><i>Photo: Waveshare, Apache 2.0</i></sub>
+</p>
+
 This firmware for the Waveshare ESP32-S3-AUDIO-Board has several features that aim to make it one of the best voice assistants out there for Home Assistant.
 
 ## Features
