@@ -15,7 +15,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
-  fw_version: "1.0.1"
+  fw_version: "1.0.2"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -56,7 +56,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to the release tag.
   # After changing one of them, push it and set repo_ref to that commit or a new tag.
-  repo_ref: v1.0.1
+  repo_ref: v1.0.2
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -160,6 +160,11 @@ esp32:
     # Pinned: built and tested on ESP-IDF 5.5.6. ESPHome 2026.12 moved "recommended" to
     # ESP-IDF 6.1.1, which this firmware has not been tested on (esp-dl fails to compile).
     version: 5.5.6
+    components:
+      # esp-sr 2.6.0 (from esphome-audio-stack) accepts any esp-dl 3.3.x, and esp-dl
+      # 3.3.16 (Dec 2026) dropped the build file it needs: fresh builds failed.
+      - name: espressif/esp-dl
+        ref: 3.3.15
     advanced:
       compiler_optimization: PERF # AFE + wake word are CPU heavy
     sdkconfig_options:
