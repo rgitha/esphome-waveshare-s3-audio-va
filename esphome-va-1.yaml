@@ -15,7 +15,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
-  fw_version: "1.1.0"
+  fw_version: "1.2.0"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -56,7 +56,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to the release tag.
   # After changing one of them, push it and set repo_ref to that commit or a new tag.
-  repo_ref: v1.1.0
+  repo_ref: v1.2.0
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -160,11 +160,6 @@ esp32:
     # Pinned to ESPHome 2026.12's recommended ESP-IDF, so builds stay the same when
     # ESPHome moves "recommended" again.
     version: 6.1.1
-    components:
-      # esp-sr 2.6.0 (from esphome-audio-stack) accepts any esp-dl 3.3.x, and esp-dl
-      # 3.3.16 (Dec 2026) dropped the build file it needs: fresh builds failed.
-      - name: espressif/esp-dl
-        ref: 3.3.15
     advanced:
       compiler_optimization: PERF # AFE + wake word are CPU heavy
     sdkconfig_options:
@@ -672,12 +667,12 @@ light:
 
 external_components:
   # Fork of n-IA-hane/esphome-audio-stack: v2026.11.0 plus Espressif's GMF AI Audio
-  # 1.1.2 from the component registry (instead of the n-IA-hane/esp-gmf fork), the
-  # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
-  # microphone platform (raw_data channels as microphones, for wake word on the BSS
-  # streams), plus the ESP-IDF 6.1 fixes (I2S channel id type, stdint.h for esp-dl).
-  # Branch rgitha-prod, pinned by commit.
-  - source: github://rgitha/esphome-audio-stack@242be2293480ab794ba855e20025277c983c6b55
+  # 1.2.0 and ESP-SR 2.6.2 from the component registry (instead of the
+  # n-IA-hane/esp-gmf fork), the output boost (set_output_boost_db), and the AFE
+  # result tap with the esp_afe microphone platform (raw_data channels as
+  # microphones, for wake word on the BSS streams), plus the ESP-IDF 6.1 fixes (I2S
+  # channel id type, stdint.h for esp-dl) and the dl_fft 0.8.0 table fix. Pinned by commit.
+  - source: github://rgitha/esphome-audio-stack@75b71694adec77ba779d3af0029ec2887db60978
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
   - source: github://rgitha/esphome-adaptive-volume@faa22f432bba08de921d2258cf02de9e8ed226e5
