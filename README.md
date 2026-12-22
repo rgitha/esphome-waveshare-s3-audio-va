@@ -32,7 +32,7 @@ This **ESPHome firmware** for the **Waveshare ESP32-S3-AUDIO-Board** has several
 **Requirements**
 
 - A current Home Assistant release. Home Assistant 2026.10 or later is recommended; older releases are untested.
-- ESPHome 2026.11.2 or later
+- ESPHome 2026.12.0 or later
 
 **Steps**
 

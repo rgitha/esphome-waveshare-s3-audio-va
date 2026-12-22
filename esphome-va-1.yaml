@@ -3,7 +3,7 @@
 # Based on github.com/sw3Dan/waveshare-s2-audio_esphome_voice.
 # Repository: github.com/rgitha/esphome-waveshare-s3-audio-va
 #
-# - Needs ESPHome 2026.11.2 or later and a secrets.yaml with wifi_ssid,
+# - Needs ESPHome 2026.12.0 or later and a secrets.yaml with wifi_ssid,
 #   wifi_password and api_key_esp32_audio_board.
 # - Tunables are at the top of substitutions; hardware and code constants
 #   at its end.
@@ -15,7 +15,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
-  fw_version: "1.0.2"
+  fw_version: "1.1.0"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -56,7 +56,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to the release tag.
   # After changing one of them, push it and set repo_ref to that commit or a new tag.
-  repo_ref: v1.0.2
+  repo_ref: v1.1.0
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -114,7 +114,7 @@ esphome:
     name: "rgitha.va-afe" # author.name, required format
     version: $fw_version
   comment: "AFE dual-mic, ${fw_version}"
-  min_version: 2026.11.2 # copies and esphome-audio-stack use the 2026.11 microphone API
+  min_version: 2026.12.0 # the copies in components/ are based on ESPHome 2026.12.2
   on_boot:
     # Diagnostic (intercom): note every failed heap allocation (size, capabilities);
     # logged from the main loop (interval below), only when one happened
@@ -157,9 +157,9 @@ esp32:
   toolchain: esp-idf
   framework:
     type: esp-idf
-    # Pinned: built and tested on ESP-IDF 5.5.6. ESPHome 2026.12 moved "recommended" to
-    # ESP-IDF 6.1.1, which this firmware has not been tested on (esp-dl fails to compile).
-    version: 5.5.6
+    # Pinned to ESPHome 2026.12's recommended ESP-IDF, so builds stay the same when
+    # ESPHome moves "recommended" again.
+    version: 6.1.1
     components:
       # esp-sr 2.6.0 (from esphome-audio-stack) accepts any esp-dl 3.3.x, and esp-dl
       # 3.3.16 (Dec 2026) dropped the build file it needs: fresh builds failed.
@@ -675,15 +675,16 @@ external_components:
   # 1.1.2 from the component registry (instead of the n-IA-hane/esp-gmf fork), the
   # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
   # microphone platform (raw_data channels as microphones, for wake word on the BSS
-  # streams). Branch rgitha-prod, pinned by commit.
-  - source: github://rgitha/esphome-audio-stack@dccef26d41a45e3132bab81fc53ebbd6f9219258
+  # streams), plus the ESP-IDF 6.1 fixes (I2S channel id type, stdint.h for esp-dl).
+  # Pinned by commit.
+  - source: github://rgitha/esphome-audio-stack@242be2293480ab794ba855e20025277c983c6b55
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
   - source: github://rgitha/esphome-adaptive-volume@faa22f432bba08de921d2258cf02de9e8ed226e5
     components: [adaptive_volume]
-  # voice_assistant from ESPHome 2026.11.2 with the wake-word pre-roll patch, from this
+  # voice_assistant from ESPHome 2026.12.2 with the wake-word pre-roll patch, from this
   # repository's components/ at repo_ref
-  # and micro_wake_word from ESPHome 2026.11.2, patched for several instances (wake
+  # and micro_wake_word from ESPHome 2026.12.2, patched for several instances (wake
   # word on each BSS stream), per-instance task_core and diagnostics
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
     components: [voice_assistant, micro_wake_word, usb_audio]

@@ -13,7 +13,6 @@ from esphome.components.http_request import validate_url
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_FILE,
-    CONF_FRAMEWORK,
     CONF_ID,
     CONF_INTERNAL,
     CONF_MICROPHONE,
@@ -27,12 +26,10 @@ from esphome.const import (
     CONF_TYPE,
     CONF_URL,
     CONF_USERNAME,
-    PLATFORM_ESP32,
     TYPE_GIT,
     TYPE_LOCAL,
 )
 from esphome.core import CORE, HexInt
-import esphome.final_validate as fv
 from esphome.types import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,7 +43,7 @@ CODEOWNERS = ["@kahrendt", "@jesserockz"]
 # scratch buffer). For testing: on_vad_blocked trigger, and per model the recent peak probability
 # and when it last fired or was vetoed. task_core: pin the inference task to a
 # core, per instance (upstream's task_core is build-wide). ring_buffer_duration and
-# prefer_internal_ram are upstream's. Copy of ESPHome 2026.11.2 otherwise.
+# prefer_internal_ram are upstream's. Copy of ESPHome 2026.12.2 otherwise.
 MULTI_CONF = True
 DEPENDENCIES = ["microphone"]
 
@@ -436,10 +433,7 @@ def _validate_task_core(config: ConfigType) -> ConfigType:
         ],
         msg_prefix="micro_wake_word task_core: 1",
     )(config)
-    sdkconfig = fv.full_config.get()[PLATFORM_ESP32][CONF_FRAMEWORK][
-        esp32.CONF_SDKCONFIG_OPTIONS
-    ]
-    if sdkconfig.get("CONFIG_FREERTOS_UNICORE") == "y":
+    if esp32.user_sdkconfig_bool("CONFIG_FREERTOS_UNICORE"):
         raise cv.Invalid("task_core: 1 requires FreeRTOS dual-core mode")
     return config
 
@@ -588,9 +582,9 @@ async def to_code(config):
     if config[CONF_TASK_CORE] != -1:
         cg.add(var.set_task_core(config[CONF_TASK_CORE]))
 
-    esp32.add_idf_component(name="espressif/esp-tflite-micro", ref="1.3.3~1")
+    esp32.add_idf_component(name="espressif/esp-tflite-micro", ref="1.4.1")
     # Pin esp-nn for stable future builds (esp-tflite-micro depends on esp-nn)
-    esp32.add_idf_component(name="espressif/esp-nn", ref="1.1.2")
+    esp32.add_idf_component(name="espressif/esp-nn", ref="1.5.0")
 
     esp32.add_idf_component(name="esphome/esp-micro-speech-features", ref="1.2.3")
 

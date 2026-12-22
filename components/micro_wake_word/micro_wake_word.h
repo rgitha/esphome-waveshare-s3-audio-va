@@ -72,6 +72,11 @@ class MicroWakeWord final : public Component
   // Local change (test): a wake word model crossed its cutoff but the VAD model vetoed it
   Trigger<std::string> *get_vad_blocked_trigger() { return &this->vad_blocked_trigger_; }
 
+  /// The event's string pointers are only valid during the call.
+  template<typename F> void add_on_wake_word_detected_callback(F &&callback) {
+    this->wake_word_detected_callback_.add(std::forward<F>(callback));
+  }
+
   void add_wake_word_model(WakeWordModel *model);
 
   /// @brief Adds a runtime-downloaded wake word model. Must be called from the main loop.
@@ -106,6 +111,14 @@ class MicroWakeWord final : public Component
 
   // Intended for the voice assistant component to fetch VAD status
   bool get_vad_state() { return this->vad_state_; }
+
+  void set_vad_enabled(bool enabled) {
+    if (enabled) {
+      this->vad_model_->enable();
+    } else {
+      this->vad_model_->disable();
+    }
+  }
 #endif
 
   // Intended for the voice assistant component to access which wake words are available
@@ -115,6 +128,7 @@ class MicroWakeWord final : public Component
  protected:
   microphone::MicrophoneSource *microphone_source_{nullptr};
   Trigger<std::string> wake_word_detected_trigger_;
+  LazyCallbackManager<void(const DetectionEvent &)> wake_word_detected_callback_;
   Trigger<std::string> vad_blocked_trigger_;
   State state_{State::STOPPED};
 
@@ -127,8 +141,8 @@ class MicroWakeWord final : public Component
   bool vad_state_{false};
 #endif
 
-  bool pending_start_{false};
-  bool pending_stop_{false};
+  // The last start() or stop() request; loop() moves the state toward it
+  bool want_running_{false};
 
   bool stop_after_detection_;
 
