@@ -125,7 +125,7 @@ index 4ab389d..2220a64 100644
          await automation.build_automation(
              var.get_tts_end_trigger(), [(cg.std_string, "x")], config[CONF_ON_TTS_END]
 diff --git a/components/voice_assistant/voice_assistant.cpp b/components/voice_assistant/voice_assistant.cpp
-index 0a2859a..d735d02 100644
+index 0a2859a..e27667e 100644
 --- a/components/voice_assistant/voice_assistant.cpp
 +++ b/components/voice_assistant/voice_assistant.cpp
 @@ -7,7 +7,9 @@
@@ -386,6 +386,15 @@ index 0a2859a..d735d02 100644
            api::VoiceAssistantAnnounceFinished msg;
            msg.success = true;
            if (!this->api_client_->send_message(msg)) {
+@@ -579,7 +751,7 @@ void VoiceAssistant::write_speaker_() {
+ }
+ #endif
+ 
+-void VoiceAssistant::client_subscription(api::APIConnection *client, bool subscribe) {
++void VoiceAssistant::client_subscription(api::APIConnection *client, bool subscribe, uint32_t /*flags*/) {
+   if (!subscribe) {
+     if (this->api_client_ == nullptr || client != this->api_client_) {
+       ESP_LOGE(TAG, "Client attempting to unsubscribe that is not the current API Client");
 @@ -733,6 +905,8 @@ void VoiceAssistant::request_start(bool continuous, bool silence_detection) {
    if (this->state_ == State::IDLE) {
      this->continuous_ = continuous;
@@ -504,7 +513,7 @@ index 0a2859a..d735d02 100644
  }
  
 diff --git a/components/voice_assistant/voice_assistant.h b/components/voice_assistant/voice_assistant.h
-index 75e3825..f6e5840 100644
+index 75e3825..dc916cc 100644
 --- a/components/voice_assistant/voice_assistant.h
 +++ b/components/voice_assistant/voice_assistant.h
 @@ -24,6 +24,7 @@
@@ -559,7 +568,19 @@ index 75e3825..f6e5840 100644
    void reset_conversation_id();
  
    Trigger<> *get_intent_end_trigger() { return &this->intent_end_trigger_; }
-@@ -289,6 +320,37 @@ class VoiceAssistant final : public Component {
+@@ -218,7 +249,10 @@ class VoiceAssistant final : public Component {
+   Trigger<> *get_client_connected_trigger() { return &this->client_connected_trigger_; }
+   Trigger<> *get_client_disconnected_trigger() { return &this->client_disconnected_trigger_; }
+ 
+-  void client_subscription(api::APIConnection *client, bool subscribe);
++  // flags: ESPHome 2026.12's api passes the subscribe flags (its wake word audio
++  // request); this copy does not implement that, so they are ignored. The default
++  // keeps ESPHome 2026.11's two-argument call building too.
++  void client_subscription(api::APIConnection *client, bool subscribe, uint32_t flags = 0);
+   api::APIConnection *get_api_connection() const { return this->api_client_; }
+ 
+   void set_wake_word(const std::string &wake_word) { this->wake_word_ = wake_word; }
+@@ -289,6 +323,37 @@ class VoiceAssistant final : public Component {
  
    microphone::MicrophoneSource *mic_source_{nullptr};
    microphone::MicrophoneSource *mic_source2_{nullptr};
@@ -597,7 +618,7 @@ index 75e3825..f6e5840 100644
  #ifdef USE_SPEAKER
    void write_speaker_();
    speaker::Speaker *speaker_{nullptr};
-@@ -353,6 +415,19 @@ class VoiceAssistant final : public Component {
+@@ -353,6 +418,19 @@ class VoiceAssistant final : public Component {
    bool continuous_{false};
    bool silence_detection_;
    bool continue_conversation_{false};

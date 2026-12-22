@@ -249,7 +249,10 @@ class VoiceAssistant final : public Component {
   Trigger<> *get_client_connected_trigger() { return &this->client_connected_trigger_; }
   Trigger<> *get_client_disconnected_trigger() { return &this->client_disconnected_trigger_; }
 
-  void client_subscription(api::APIConnection *client, bool subscribe);
+  // flags: ESPHome 2026.12's api passes the subscribe flags (its wake word audio
+  // request); this copy does not implement that, so they are ignored. The default
+  // keeps ESPHome 2026.11's two-argument call building too.
+  void client_subscription(api::APIConnection *client, bool subscribe, uint32_t flags = 0);
   api::APIConnection *get_api_connection() const { return this->api_client_; }
 
   void set_wake_word(const std::string &wake_word) { this->wake_word_ = wake_word; }

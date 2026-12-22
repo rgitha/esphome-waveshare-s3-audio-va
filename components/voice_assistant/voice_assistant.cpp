@@ -751,7 +751,7 @@ void VoiceAssistant::write_speaker_() {
 }
 #endif
 
-void VoiceAssistant::client_subscription(api::APIConnection *client, bool subscribe) {
+void VoiceAssistant::client_subscription(api::APIConnection *client, bool subscribe, uint32_t /*flags*/) {
   if (!subscribe) {
     if (this->api_client_ == nullptr || client != this->api_client_) {
       ESP_LOGE(TAG, "Client attempting to unsubscribe that is not the current API Client");
