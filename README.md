@@ -36,7 +36,7 @@ This **ESPHome firmware** for the **Waveshare ESP32-S3-AUDIO-Board** has several
 
 **Steps**
 
-1. Copy `esphome-va-1.yaml` from the v1.0.0 release into your ESPHome configuration folder. Give the file the name of the board, for example `kitchen.yaml`.
+1. Copy `esphome-va-1.yaml` from the latest release into your ESPHome configuration folder. Give the file the name of the board, for example `kitchen.yaml`.
 2. At the top of the file, set `device_name` (lowercase letters, digits and hyphens) and `friendly` (the name shown in Home Assistant). The device name is also the board’s name for calls: `kitchen` becomes KITCHEN and `esphome-va-2` becomes VA2.
 3. Add these entries to your `secrets.yaml`: `wifi_ssid`, `wifi_password` and `api_key_esp32_audio_board`. The key is 32 random bytes in base64; the ESPHome Device Builder makes one automatically for every new device.
 4. Install over USB the first time. Hold the BOOT button while you plug the board into your computer, then choose Install and “Plug into this computer”.
