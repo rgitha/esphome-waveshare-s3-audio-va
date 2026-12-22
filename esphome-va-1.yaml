@@ -227,6 +227,10 @@ debug:
 logger:
   # The USB port is the USB audio device: no serial logging (logs over Wi-Fi)
   baud_rate: 0
+  # DEBUG is compiled in; the device starts at INFO after every boot. The Logger
+  # Level control (disabled by default) can raise it to DEBUG until the next boot.
+  level: DEBUG
+  initial_level: INFO
 
 api:
   id: api_id
