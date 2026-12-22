@@ -676,7 +676,7 @@ external_components:
   # output boost (set_output_boost_db), and the AFE result tap with the esp_afe
   # microphone platform (raw_data channels as microphones, for wake word on the BSS
   # streams), plus the ESP-IDF 6.1 fixes (I2S channel id type, stdint.h for esp-dl).
-  # Pinned by commit.
+  # Branch rgitha-prod, pinned by commit.
   - source: github://rgitha/esphome-audio-stack@242be2293480ab794ba855e20025277c983c6b55
     components: [esp_audio_stack, esp_afe]
   # v0.4.5 (branch main), pinned by commit
