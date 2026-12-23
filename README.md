@@ -96,19 +96,19 @@ The defaults suit most rooms, so the board works well without any changes. The s
 
 <table>
   <tr><th>State</th><th>Ring</th></tr>
-  <tr><td colspan="2" bgcolor="#e0e0e0"><b>Voice assistant: blue, violet, warm white</b></td></tr>
+  <tr><td colspan="2"><b>🎙 Voice assistant: blue, violet, warm white</b></td></tr>
   <tr><td>Woken and listening</td><td>Blue</td></tr>
   <tr><td>Hearing your voice</td><td>Violet pulse</td></tr>
   <tr><td>Thinking</td><td>Warm white spinning</td></tr>
   <tr><td>Replying / Announcement</td><td>Warm white pulse</td></tr>
-  <tr><td colspan="2" bgcolor="#e0e0e0"><b>Intercom calls: cyan</b></td></tr>
+  <tr><td colspan="2"><b>📞 Intercom calls: cyan</b></td></tr>
   <tr><td>Incoming call</td><td>Cyan pulse</td></tr>
   <tr><td>Calling out</td><td>Cyan spinning</td></tr>
   <tr><td>In a call</td><td>Steady cyan</td></tr>
   <tr><td>&nbsp;&nbsp;In a call: other side muted</td><td>&nbsp;&nbsp;Cyan slow spin</td></tr>
   <tr><td>&nbsp;&nbsp;In a call: mic muted</td><td>&nbsp;&nbsp;Pilot LED amber</td></tr>
   <tr><td>&nbsp;&nbsp;In a call: timer or announcement waiting</td><td>&nbsp;&nbsp;Pilot LED warm white</td></tr>
-  <tr><td colspan="2" bgcolor="#e0e0e0"><b>System: white, red, green</b></td></tr>
+  <tr><td colspan="2"><b>⚙ System: white, red, green</b></td></tr>
   <tr><td>Idle</td><td>Dim white pilot LED; dim amber when muted</td></tr>
   <tr><td>Timer running / ringing</td><td>White countdown / white pulse</td></tr>
   <tr><td>Volume change</td><td>White; the number of LEDs shows the volume</td></tr>
