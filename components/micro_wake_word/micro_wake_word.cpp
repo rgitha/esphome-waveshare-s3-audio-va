@@ -34,7 +34,7 @@ static const uint32_t INFERENCE_TASK_STACK_SIZE = 8192;
 #else
 static const uint32_t INFERENCE_TASK_STACK_SIZE = 3072;
 #endif
-static const UBaseType_t INFERENCE_TASK_PRIORITY = 3;
+// Local change: the inference task priority is per instance (task_priority_, default 3 as upstream)
 
 enum EventGroupBits : uint32_t {
   COMMAND_STOP = (1 << 0),               // Signals the inference task should stop
@@ -92,6 +92,7 @@ void MicroWakeWord::dump_config() {
   } else {
     ESP_LOGCONFIG(TAG, "  Inference task core: %d", this->task_core_);
   }
+  ESP_LOGCONFIG(TAG, "  Inference task priority: %u", (unsigned) this->task_priority_);  // local change
   ESP_LOGCONFIG(TAG, "  models:");
   for (auto &model : this->wake_word_models_) {
     model->log_model_config();
@@ -487,9 +488,9 @@ void MicroWakeWord::loop() {
           return;
         }
 
-        // Local change: per-instance task name and core
+        // Local change: per-instance task name, core and priority
         if (!this->inference_task_.create(MicroWakeWord::inference_task, this->task_name_, INFERENCE_TASK_STACK_SIZE,
-                                          (void *) this, INFERENCE_TASK_PRIORITY, this->task_stack_in_psram_,
+                                          (void *) this, this->task_priority_, this->task_stack_in_psram_,
                                           this->task_core_ < 0 ? tskNO_AFFINITY
                                                                : static_cast<BaseType_t>(this->task_core_))) {
           FrontendFreeStateContents(&this->frontend_state_);  // Deallocate frontend state

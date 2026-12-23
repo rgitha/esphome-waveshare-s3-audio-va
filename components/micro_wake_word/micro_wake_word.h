@@ -67,6 +67,8 @@ class MicroWakeWord final : public Component
   void set_task_stack_in_psram(bool task_stack_in_psram) { this->task_stack_in_psram_ = task_stack_in_psram; }
   // Local change: core for the inference task, per instance (0 or 1; -1 = no affinity)
   void set_task_core(int core) { this->task_core_ = core; }
+  // Local change: FreeRTOS priority of the inference task (upstream: 3)
+  void set_task_priority(uint8_t priority) { this->task_priority_ = priority; }
 
   Trigger<std::string> *get_wake_word_detected_trigger() { return &this->wake_word_detected_trigger_; }
   // Local change (test): a wake word model crossed its cutoff but the VAD model vetoed it
@@ -148,6 +150,7 @@ class MicroWakeWord final : public Component
 
   bool task_stack_in_psram_{false};
   int task_core_{-1};  // local change
+  UBaseType_t task_priority_{3};  // local change
 
   // Local change: inference task name per instance: mww, mww2, mww3, mww4
 

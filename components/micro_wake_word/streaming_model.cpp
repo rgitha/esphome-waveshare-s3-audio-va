@@ -11,17 +11,20 @@
 #include <esp_memory_utils.h>
 #endif
 
-#include <mutex>
-
 ESPHOME_LOG_TAG(TAG, "micro_wake_word");
 
-// Local change: esp-nn keeps its convolution scratch buffer in one file-scope
-// pointer that each convolution sets just before it runs, so two models invoked
-// at the same time (several micro_wake_word instances, tasks on both cores)
-// overwrite each other's buffer and crash. One lock for all instances: only one
-// model runs at a time. (A single instance runs its models one after another
-// anyway, so it never waits.)
-static std::mutex invoke_mutex;
+// Local change: stock esp-nn keeps its scratch buffer pointers in file-scope statics
+// that each kernel call sets just before it runs, so two models invoked at the same
+// time (several micro_wake_word instances, tasks on both cores) would overwrite each
+// other's buffer and crash. The rgitha/esp-nn fork keeps them per task (thread-local),
+// so instances run their models in parallel without a lock. Refuse to build with any
+// other esp-nn, which would crash instead.
+#if __has_include(<esp_nn.h>)
+#include <esp_nn.h>
+#endif
+#ifndef ESP_NN_PER_TASK_SCRATCH
+#error "micro_wake_word (local copy) needs esp-nn from rgitha/esp-nn (per-task scratch buffers)"
+#endif
 
 namespace esphome::micro_wake_word {
 
@@ -274,10 +277,7 @@ bool StreamingModel::perform_streaming_inference(const int8_t features[PREPROCES
 
     if (this->current_stride_step_ >= stride) {
       TfLiteStatus invoke_status;
-      {
-        std::lock_guard<std::mutex> lock(invoke_mutex);  // local change, see invoke_mutex
-        invoke_status = this->interpreter_->Invoke();
-      }
+      invoke_status = this->interpreter_->Invoke();  // no lock needed, see ESP_NN_PER_TASK_SCRATCH
       if (invoke_status != kTfLiteOk) {
         ESP_LOGW(TAG, "Streaming interpreter invoke failed");
         return false;

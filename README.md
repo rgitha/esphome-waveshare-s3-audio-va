@@ -143,6 +143,7 @@ Espressif’s speech libraries (ESP-SR) come under Espressif’s own licence.
 
 - [n-IA-hane](https://github.com/n-IA-hane): ESPHome Audio Stack and VoIP Stack, used here through the forks [rgitha/esphome-audio-stack](https://github.com/rgitha/esphome-audio-stack) and [rgitha/esphome-voip-stack](https://github.com/rgitha/esphome-voip-stack).
 - [microWakeWord](https://github.com/kahrendt/microWakeWord) by Kevin Ahrendt: wake word engine and models.
+- [ESP-NN](https://github.com/espressif/esp-nn) by Espressif: neural network kernels for the wake word models, used here through the fork [rgitha/esp-nn](https://github.com/rgitha/esp-nn).
 - [Home Assistant Voice PE](https://github.com/esphome/home-assistant-voice-pe): timer, wake and error sounds.
 
 This project is not affiliated with Waveshare or Espressif.

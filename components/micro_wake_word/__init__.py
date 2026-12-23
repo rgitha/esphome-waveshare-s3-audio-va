@@ -5,7 +5,9 @@ from pathlib import Path
 import re
 from urllib.parse import urljoin
 
-from esphome import automation, external_files, git
+import yaml
+
+from esphome import automation, external_files, git, yaml_util
 from esphome.bundle import add_bundle_file
 import esphome.codegen as cg
 from esphome.components import esp32, microphone, ota, psram
@@ -39,11 +41,13 @@ CODEOWNERS = ["@kahrendt", "@jesserockz"]
 # Local changes (rgitha/esphome-waveshare-s3-audio-va, branch dual-mww): allow more
 # than one instance, so wake words can run on each separated (BSS) stream (each
 # instance needs its own id and its own model ids; task names mww, mww2, mww3...).
-# One lock for model inference across instances (esp-nn shares its convolution
-# scratch buffer). For testing: on_vad_blocked trigger, and per model the recent peak probability
-# and when it last fired or was vetoed. task_core: pin the inference task to a
-# core, per instance (upstream's task_core is build-wide). ring_buffer_duration and
-# prefer_internal_ram are upstream's. Copy of ESPHome 2026.12.2 otherwise.
+# esp-nn from the rgitha/esp-nn fork (per-task scratch buffers), so instances run
+# their models in parallel without an inference lock. For testing: on_vad_blocked
+# trigger, and per model the recent peak probability and when it last fired or was
+# vetoed. task_core and task_priority: core and FreeRTOS priority of the inference
+# task, per instance (upstream's task_core is build-wide, its priority fixed at 3).
+# ring_buffer_duration and prefer_internal_ram are upstream's. Copy of ESPHome
+# 2026.12.2 otherwise.
 MULTI_CONF = True
 DEPENDENCIES = ["microphone"]
 
@@ -51,6 +55,7 @@ DOMAIN = "micro_wake_word"
 
 
 CONF_TASK_CORE = "task_core"
+CONF_TASK_PRIORITY = "task_priority"  # local change
 
 CONF_FEATURE_STEP_SIZE = "feature_step_size"
 CONF_MODELS = "models"
@@ -469,6 +474,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_VAD): _maybe_empty_vad_schema,
             cv.Optional(CONF_STOP_AFTER_DETECTION, default=True): cv.boolean,
             cv.Optional(CONF_TASK_CORE, default=-1): cv.int_range(min=-1, max=1),
+            # Local change: FreeRTOS priority of the inference task (upstream's fixed 3)
+            cv.Optional(CONF_TASK_PRIORITY, default=3): cv.int_range(min=1, max=20),
             cv.Optional(CONF_PREFER_INTERNAL_RAM, default=False): cv.boolean,
             cv.Optional(CONF_RING_BUFFER_DURATION): cv.All(
                 cv.positive_time_period_milliseconds,
@@ -560,6 +567,48 @@ FINAL_VALIDATE_SCHEMA = cv.All(
 )
 
 
+ESP_NN_REPO = "https://github.com/rgitha/esp-nn.git"  # local change
+ESP_NN_REF = "dc9d0781f12c729fd0659a4aa537645491e7caba"  # tag v1.5.0-per-task-scratch
+
+
+def _use_esp_nn_fork_everywhere() -> None:
+    """Local change: add an "overrides" entry for espressif/esp-nn to src/idf_component.yml.
+
+    ESPHome's add_idf_component() only writes a direct dependency, and the IDF component
+    manager does not let a git dependency replace the registry esp-nn that esp-tflite-micro
+    asks for (both end up in the solve, and the build used the registry 1.6.0). The
+    manifest's "overrides" field does (idf-component-manager 3.x, which ESPHome itself uses
+    for Arduino builds), but ESPHome offers no call for it, so the esp32 component's
+    manifest write is wrapped to add the entry. Only that one file is touched.
+    """
+    if getattr(esp32.write_file_if_changed, "_mww_esp_nn_override", False):
+        return  # several instances call this
+    original = esp32.write_file_if_changed
+
+    def write_file_if_changed(path, text):
+        if text and Path(path) == Path(CORE.relative_build_path("src/idf_component.yml")):
+            manifest = yaml.safe_load(text) or {}
+            overrides = [
+                entry
+                for entry in manifest.get("overrides") or []
+                if "espressif/esp-nn" not in entry
+            ]
+            overrides.append(
+                {
+                    "espressif/esp-nn": {
+                        "with": {"espressif/esp-nn": {"git": ESP_NN_REPO, "version": ESP_NN_REF}},
+                        "reason": "micro_wake_word needs per-task esp-nn scratch buffers",
+                    }
+                }
+            )
+            manifest["overrides"] = overrides
+            text = yaml_util.dump(manifest)
+        return original(path, text)
+
+    write_file_if_changed._mww_esp_nn_override = True
+    esp32.write_file_if_changed = write_file_if_changed
+
+
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
@@ -581,10 +630,17 @@ async def to_code(config):
 
     if config[CONF_TASK_CORE] != -1:
         cg.add(var.set_task_core(config[CONF_TASK_CORE]))
+    if config[CONF_TASK_PRIORITY] != 3:  # local change
+        cg.add(var.set_task_priority(config[CONF_TASK_PRIORITY]))
 
     esp32.add_idf_component(name="espressif/esp-tflite-micro", ref="1.4.1")
-    # Pin esp-nn for stable future builds (esp-tflite-micro depends on esp-nn)
-    esp32.add_idf_component(name="espressif/esp-nn", ref="1.5.0")
+    # Local change: esp-nn 1.5.0 with per-task scratch buffers (branch per-task-scratch of
+    # the rgitha/esp-nn fork), pinned by commit. The direct dependency alone is not
+    # enough: esp-tflite-micro asks for espressif/esp-nn itself and got the registry
+    # copy, so an "overrides" entry in the project manifest replaces it everywhere
+    # (see _use_esp_nn_fork_everywhere). The build stops if another esp-nn is used.
+    esp32.add_idf_component(name="espressif/esp-nn", repo=ESP_NN_REPO, ref=ESP_NN_REF)
+    _use_esp_nn_fork_everywhere()
 
     esp32.add_idf_component(name="esphome/esp-micro-speech-features", ref="1.2.3")
 

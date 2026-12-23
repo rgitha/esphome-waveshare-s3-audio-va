@@ -8,7 +8,7 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 | `sounds/` | Chimes made by `make_chimes.py`, and Voice PE sounds |
 | `models/` | The "Stop", "answer nabu" and "hangup nabu" wake word models |
 | `components/voice_assistant/` | ESPHome's voice_assistant with the wake-word pre-roll and STT stream selection |
-| `components/micro_wake_word/` | ESPHome's micro_wake_word allowing several instances (wake word on each BSS stream) |
+| `components/micro_wake_word/` | ESPHome's micro_wake_word allowing several instances (wake word on each BSS stream), with esp-nn from the rgitha/esp-nn fork |
 | `components/usb_audio/` | The board as a USB audio device (speaker and microphone for a PC) |
 | `home-assistant/` | The Home Assistant automation for the intercom |
 | `patches/` | The changes in both copies as patches against ESPHome (`BASE`), and `regen.sh` |
@@ -65,7 +65,13 @@ LEDs are too coarse to show it well.
 false-triggered on residual TTS echo). One micro_wake_word instance on each
 separated stream (raw 0 on core 0, raw 1 on core 1, 500 ms audio buffer); with a
 talker or TV in the room, one of them usually keeps the voice when the
-unseparated output does not. The first detection acts, and STT gets the stream
+unseparated output does not. The two instances run their models at the same time:
+stock esp-nn keeps its scratch buffers in globals, so micro_wake_word uses esp-nn
+from the fork rgitha/esp-nn (tag `v1.5.0-per-task-scratch`, per-task scratch
+buffers) and needs no inference lock; the build stops with any other esp-nn. Their
+inference tasks run at priority 1 (upstream 3), level with the main loop, so they
+leave room for the reply decoder. The Sendspin buffer is 600 KB (about 5 s of FLAC)
+so its burst at stream start does not starve them. The first detection acts, and STT gets the stream
 that fired, with that stream's pre-roll; continued conversation keeps the last
 stream, a start without a wake word uses the output. Fixed test parameters (AFE mode,
 echo filter length, AFE VAD, which instances run) are at the end of the
@@ -161,6 +167,9 @@ sounds and the stop, answer nabu and hangup nabu models from this repository at
 `repo_ref`, kenobi from a commit of formatBCE/Respeaker-Lite-ESPHome-integration, the
 other wake word models from a commit of esphome/micro-wake-word-models. The patched
 voice_assistant and micro_wake_word come from `components/` here, also at `repo_ref`.
+esp-nn comes from the fork rgitha/esp-nn by commit; micro_wake_word's `__init__.py`
+adds an `overrides` entry to the generated `src/idf_component.yml` so that
+esp-tflite-micro gets the fork too (check it still applies after an ESPHome upgrade).
 After changing a sound or model, push it and set `repo_ref` to that commit.
 
 **Battery.** Read on GPIO6, which needs a hardware change: R78 bridged from pad

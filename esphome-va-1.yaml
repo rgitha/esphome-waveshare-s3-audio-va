@@ -15,7 +15,7 @@ substitutions:
   friendly: "Voice Assistant 1"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
-  fw_version: "1.2.0"
+  fw_version: "1.3.0"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -56,7 +56,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/), pinned to the release tag.
   # After changing one of them, push it and set repo_ref to that commit or a new tag.
-  repo_ref: v1.2.0
+  repo_ref: v1.3.0
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -104,7 +104,7 @@ substitutions:
   afe_vad: "false"              # Espressif AFE VAD: off (it fed only the Voice Detected sensor, now removed; unreliable here; no CPU saving either way)
   wake_word_raw0: "true"        # wake word instance on BSS stream raw 0
   wake_word_raw1: "true"        # wake word instance on BSS stream raw 1
-  wake_word_output: "false"     # third instance on the unseparated output, for comparison only (with both above: model time exceeds the shared inference lock, overflows)
+  wake_word_output: "false"     # third instance on the unseparated output, for comparison only (with both above it overflowed while the instances shared one inference lock; untested without it)
 
 esphome:
   name: $device_name
@@ -680,7 +680,8 @@ external_components:
   # voice_assistant from ESPHome 2026.12.2 with the wake-word pre-roll patch, from this
   # repository's components/ at repo_ref
   # and micro_wake_word from ESPHome 2026.12.2, patched for several instances (wake
-  # word on each BSS stream), per-instance task_core and diagnostics
+  # word on each BSS stream) with per-instance task_core and task_priority. It uses
+  # esp-nn from the rgitha/esp-nn fork (no inference lock).
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
     components: [voice_assistant, micro_wake_word, usb_audio]
   # Intercom: VoIP Stack (SIP calls, RTP audio, board to board) by n-IA-hane, from our
@@ -1074,6 +1075,10 @@ media_source:
   - platform: sendspin
     id: sendspin_media_source
     codecs: [FLAC, PCM]  # Prefer FLAC for Sendspin
+    # About 5 s of FLAC (48 kHz stereo FLAC runs about 100-140 KB/s, so 600 KB is 4-6 s;
+    # about 3 s if PCM is sent). Default 1 MB (8-10 s): the server fills the buffer as
+    # fast as it can at stream start, and that burst starved the wake word.
+    buffer_size: 600000
     # DAC delay for sync: unknown for the ES8311 behind the audio stack (Voice PE: 480 us).
     # Adjustable lets the Sendspin server (Music Assistant) set and keep a per-player delay.
     static_delay_adjustable: true
@@ -1216,6 +1221,7 @@ micro_wake_word:
       gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
+    task_priority: 1 # level with the main loop and resampler, below the reply decoder (2); the 500 ms buffer absorbs the waits
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu
@@ -1259,6 +1265,7 @@ micro_wake_word:
       gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
+    task_priority: 1 # level with the main loop and resampler, below the reply decoder (2); the 500 ms buffer absorbs the waits
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu_b
@@ -1303,6 +1310,7 @@ micro_wake_word:
       gain_factor: 1 # fixed; the gain is "Mic Gain Voice Assist"
     task_stack_in_psram: true
     stop_after_detection: false
+    task_priority: 1 # level with the main loop and resampler, below the reply decoder (2); the 500 ms buffer absorbs the waits
     models:
       - model: https://github.com/kahrendt/microWakeWord/releases/download/okay_nabu_20241226.3/okay_nabu.json
         id: okay_nabu_c
