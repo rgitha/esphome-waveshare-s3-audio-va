@@ -1,0 +1,773 @@
+#pragma once
+
+#include "esphome/core/defines.h"
+
+#if defined(USE_ESP32) && defined(USE_ESPHOME_VOIP_SIP_TRANSPORT)
+
+#include "transport.h"
+#include "rtp_audio_payloads.h"
+#include "pcm_receive_converter.h"
+#include "sip_signaling_string.h"
+#ifdef USE_ESPHOME_VOIP_STACK_OPUS
+#include "opus_rtp_codec.h"
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+#include "video_rtp.h"
+#endif
+
+#include "esphome/core/helpers.h"
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <lwip/sockets.h>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include <utility>
+
+namespace esphome {
+namespace voip_stack {
+
+class SipTransport : public SipPhoneTransport {
+ public:
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  // Video SDP parsing is compiled only behind voip_stack.video. Keep the
+  // additional stack in PSRAM with the existing task_stacks_in_psram policy.
+  static constexpr uint32_t kSipTaskStackBytes = 12288;
+#else
+  static constexpr uint32_t kSipTaskStackBytes = 8192;
+#endif
+  static constexpr uint32_t kRtpTaskStackBytes = 8192;
+  static constexpr uint8_t kSipTaskPriority = 4;
+  static constexpr uint8_t kRtpTaskPriority = 9;
+  static constexpr int kRtpSocketRxBufferBytes = 65536;
+
+  // Embedded FreeRTOS task control blocks must never follow malloc into PSRAM.
+  static void *operator new(size_t size) noexcept;
+  static void operator delete(void *ptr) noexcept;
+
+  SipTransport(uint16_t sip_port, uint16_t rtp_port, size_t udp_max_payload, const std::string &remote_host,
+               bool task_stacks_in_psram);
+  ~SipTransport() override;
+
+  bool start() override;
+  void stop() override;
+  void disconnect() override;
+  bool is_connected() const override;
+  void send_audio_frame(const uint8_t *pcm, size_t bytes) override;
+#ifdef USE_ESPHOME_VOIP_STACK_OPUS
+  size_t decode_audio_payload(const uint8_t *payload, size_t payload_bytes,
+                              const AudioFormat &format, uint8_t *pcm,
+                              size_t pcm_capacity) override;
+#endif
+  void reset_audio_decoder() override;
+  size_t convert_received_pcm(const AudioFormat &source, const uint8_t *pcm, size_t bytes,
+                              uint8_t *output, size_t capacity) override;
+  bool send_invite(const std::string &call_id,
+                   const std::string &caller_route,
+                   const std::string &caller_name,
+                   const std::string &dest_route,
+                   const std::string &dest_name) override;
+  bool send_ringing(const std::string &call_id) override;
+  bool send_answer(const std::string &call_id,
+                   const AudioFormat &caller_to_dest_format,
+                   const AudioFormat &dest_to_caller_format) override;
+  void set_connected_identity(const std::string &route,
+                              const std::string &name) override;
+  bool send_cancel(const std::string &call_id) override;
+  bool send_bye(const std::string &call_id) override;
+  bool send_final_response(const std::string &call_id,
+                           uint16_t status,
+                           const std::string &reason) override;
+  const char *transport_name() const override { return "sip"; }
+  bool prepare_media_path() override;
+  bool commit_media_path() override;
+  void abort_media_path() override;
+  bool start_audio_path() override;
+  void stop_audio_path() override;
+  bool originate(const std::string &host, uint16_t port) override;
+  void set_remote(const std::string &ip, uint16_t port, uint16_t rtp_port = 0) override;
+  void set_sip_signaling_transport(bool tcp) override;
+  void set_peer_directional_audio_v1(bool enabled) override {
+    this->peer_directional_audio_v1_ = enabled;
+  }
+  void set_audio_formats(const AudioFormatList &tx, const AudioFormatList &rx) override;
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  void set_video_endpoints(EncodedVideoSource *source,
+                           EncodedVideoSink *sink) override;
+  void set_video_config(VideoCodec codec, uint16_t rtp_port,
+                        uint8_t offer_payload_type,
+                        size_t max_rtp_payload) override;
+  bool request_video_send(bool enabled) override;
+#endif
+  SipTransportSnapshot snapshot() const override;
+  uint32_t received_audio_packets() const override {
+    return this->rtp_rx_packets_.load(std::memory_order_acquire);
+  }
+  uint16_t last_sip_status_code() const override {
+    return this->last_sip_status_code_.load(std::memory_order_acquire);
+  }
+  bool remote_audio_expected() const override {
+    return this->audio_receive_enabled_.load(std::memory_order_acquire) &&
+        !this->refer_media_waiting_.load(std::memory_order_acquire);
+  }
+
+ protected:
+  enum class SipEvent : uint8_t {
+    NONE = 0,
+    INVITE,
+    ACK,
+    CANCEL,
+    BYE,
+    OPTIONS,
+    UPDATE,
+    RESPONSE,
+  };
+
+  enum class MediaLifecyclePhase : uint8_t {
+    IDLE = 0,
+    ACTIVE = 1,
+    CLEANING = 2,
+    SHUTTING_DOWN = 3,
+    // Preserve the existing diagnostic values above. PREPARED owns bound
+    // resources but has not admitted a packet or activated a codec direction.
+    PREPARED = 4,
+  };
+
+  struct SipRequestOptions {
+    uint32_t cseq_number{0};
+    std::string cseq_method;
+    std::string branch_override;
+    bool remember_transaction{true};
+    bool remember_invite_ack{true};
+    std::string *formatted_request{nullptr};
+    std::string extra_headers;
+    const char *content_type{"application/sdp"};
+  };
+
+  static void sip_task_trampoline_(void *param);
+  static void rtp_task_trampoline_(void *param);
+  void sip_task_();
+  void rtp_task_();
+  bool bind_udp_(int *fd, uint16_t port, const char *label);
+  bool bind_tcp_(int *fd, uint16_t port, const char *label);
+  bool parse_remote_(const std::string &host);
+  bool send_sip_(const std::string &message, uint32_t ip_v4, uint16_t port);
+  bool send_sip_(const SipSignalingString &message, uint32_t ip_v4,
+                 uint16_t port);
+  bool send_sip_udp_bytes_(const char *data, size_t size, uint32_t ip_v4, uint16_t port);
+  void handle_sip_udp_datagram_(char *buf, int n, const sockaddr_in &src);
+  bool send_sip_bytes_(const char *data, size_t size, uint32_t ip_v4,
+                       uint16_t port);
+  bool send_sip_tcp_(const std::string &message);
+  bool send_sip_tcp_bytes_(const char *data, size_t size);
+  bool send_sip_tcp_record_(const std::string &message, int socket);
+  bool send_sip_tcp_record_(const char *data, size_t size, int socket);
+  bool send_request_(const std::string &method, const std::string &body = "");
+  bool send_request_(const std::string &method, const std::string &body,
+                     const SipRequestOptions &options);
+  bool send_cancel_unlocked_(const std::string &call_id);
+  bool send_bye_unlocked_(const std::string &call_id);
+  bool defer_bye_until_uas_ack_locked_();
+  bool send_invite_error_ack_();
+  bool send_response_(uint16_t status, const char *reason, const std::string &body = "",
+                      const std::string &app_reason = "");
+  bool send_stateless_response_(const std::string &request, const sockaddr_in &src,
+                                uint16_t status, const char *reason,
+                                const std::string &app_reason = "",
+                                bool cache_transaction = false,
+                                int retry_after_seconds = -1);
+  std::string format_response_(uint16_t status, const char *reason,
+                               const std::string &via, const std::string &from,
+                               const std::string &to, const std::string &call_id,
+                               const std::string &cseq, const std::string &app_reason,
+                               const std::string &body, bool add_contact_ua,
+                               bool add_to_tag, bool stateless,
+                               int retry_after_seconds);
+  struct SipTcpFlow;
+  struct ReferDialog;
+  struct ReferDeleter {
+    template<typename T> void operator()(T *value) const {
+      if (value == nullptr) return;
+      value->~T();
+      RAMAllocator<T>().deallocate(value, 1);
+    }
+  };
+  class ReferScope;
+  bool send_invite_unlocked_(const std::string &call_id, const std::string &caller_route,
+                             const std::string &caller_name, const std::string &dest_route,
+                             const std::string &dest_name);
+  void handle_sip_datagram_unlocked_(const char *data, size_t len, const sockaddr_in &src);
+  void pump_udp_retransmits_unlocked_();
+  void swap_negotiation_(ReferDialog &other);
+  bool prepare_refer_media_(ReferDialog &other);
+  bool handle_refer_(const std::string &message, const sockaddr_in &src);
+  void pump_refer_();
+  void swap_dialog_(ReferDialog &other);
+  void notify_refer_(uint32_t refer_cseq, uint16_t status, const char *reason);
+  bool end_refer_invite_usage_(bool reporter_available);
+  void cancel_refer_();
+  void finish_failed_refer_(uint16_t status, const char *reason);
+  void emit_sip_signal_(SipSignal signal);
+
+  void handle_sip_datagram_(const char *data, size_t len, const sockaddr_in &src);
+  void handle_sip_stream_(int socket, const sockaddr_in &src);
+  bool handle_invite_(const std::string &message, const sockaddr_in &src);
+  bool handle_reinvite_(const std::string &message, const sockaddr_in &src);
+  bool handle_update_(const std::string &message, const sockaddr_in &src);
+  bool handle_response_(const std::string &message, const sockaddr_in &src);
+  bool send_connected_identity_update_();
+  std::string build_sdp_offer_();
+  std::string build_sdp_answer_() const;
+  std::string wrap_sdp_envelope_(const std::string &local_ip, const std::string &payloads,
+                                 const std::string &maps, const std::string &flows,
+                                 uint8_t ptime, const char *direction = "sendrecv") const;
+  bool learn_remote_rtp_from_sdp_(const std::string &sdp,
+                                  uint32_t default_ip,
+                                  bool remote_is_answer = false);
+  void capture_remote_media_shape_(const std::string &sdp);
+  std::string rejected_media_answer_(const std::string &media_line) const;
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  bool learn_remote_video_from_sdp_(const std::string &sdp,
+                                    uint32_t default_ip,
+                                    bool remote_is_answer);
+  std::string append_video_sdp_(const std::string &sdp,
+                                const std::string &local_ip,
+                                bool answer) const;
+  VideoCapability local_video_send_capability_() const;
+  VideoCapability local_video_receive_capability_() const;
+  VideoCapability local_video_direction_capability_(
+      const VideoCapability &negotiated, bool send) const;
+  bool prepare_video_session_locked_();
+  void reset_video_negotiation_();
+  bool send_video_direction_reinvite_unlocked_(bool enabled,
+                                                bool retry = false);
+  bool handle_video_direction_response_(const std::string &message,
+                                        const sockaddr_in &src,
+                                        uint16_t status,
+                                        uint32_t response_cseq);
+  void pump_video_direction_transaction_();
+  std::string build_video_direction_offer_(bool enabled,
+                                            uint32_t session_version) const;
+  bool apply_video_direction_answer_(const std::string &sdp,
+                                     uint32_t default_ip,
+                                     bool *accepted_send);
+  bool replay_completed_video_direction_ack_(
+      const std::string &response, const sockaddr_in &src);
+#endif
+  bool local_ip_for_peer_(uint32_t peer_ip_v4, std::string *out) const;
+  void clear_udp_transactions_();
+  void remember_udp_transaction_(const std::string &method, const std::string &message,
+                                 uint32_t ip_v4, uint16_t port);
+  void defer_udp_provisional_response_(const std::string &response,
+                                       uint32_t ip_v4, uint16_t port);
+  void pump_udp_retransmits_();
+  void clear_invite_transaction_();
+  void clear_bye_transaction_();
+  void reset_rtp_latch_();
+  void open_media_session_();
+  void close_media_session_();
+  void request_tcp_client_close_();
+  void close_tcp_client_from_sip_task_();
+  void handle_tcp_peer_loss_(SipTcpFlow *flow = nullptr);
+  bool close_tcp_dialog_();
+  void close_tcp_flow_(SipTcpFlow &flow);
+  void prepare_tcp_flow_(SipTcpFlow &flow);
+  void promote_tcp_flow_(SipTcpFlow &flow);
+  void fail_tcp_flow_(SipTcpFlow &flow, int error);
+  SipTcpFlow *tcp_flow_for_socket_(int socket);
+  void release_refer_dialog_();
+  void wake_sip_task_();
+  void wake_rtp_task_();
+  bool prepare_media_path_locked_();
+  bool commit_media_path_locked_();
+  void terminate_dialog_after_media_commit_failure_();
+  void request_audio_path_stop_locked_();
+  void finish_audio_path_stop_();
+  void reset_dialog_();
+  void reset_dialog_media_locked_();
+  bool terminal_transaction_pending_locked_() const;
+  bool replay_completed_response_(const std::string &request, const sockaddr_in &src,
+                                  const std::string &method, bool incoming_udp);
+  void remember_completed_response_(const std::string &request, uint32_t peer_ip_v4,
+                                    uint16_t peer_port, const std::string &method,
+                                    const std::string &response);
+  uint16_t acknowledge_completed_invite_(const std::string &request,
+                                         const sockaddr_in &src,
+                                         bool *terminate_after_ack);
+  bool replay_completed_invite_ack_(const std::string &response, const sockaddr_in &src, bool incoming_udp);
+  void remember_completed_invite_ack_(const std::string &request, uint32_t target_ip_v4,
+                                      uint16_t target_port);
+  bool reject_if_stale_dialog_(const std::string &request, const sockaddr_in &src,
+                               const char *method_name);
+  void mark_sip_event_(SipEvent event, uint16_t status = 0);
+  static SipEvent sip_event_from_method_(const std::string &method);
+  static const char *sip_event_name_(SipEvent event);
+  void set_media_config_(const AudioFormat &tx, const AudioFormat &rx,
+                         uint8_t tx_payload_type, uint8_t rx_payload_type,
+                         const RtpAudioPayloads *rx_payloads = nullptr);
+  void get_media_config_(AudioFormat *tx, AudioFormat *rx,
+                         uint8_t *tx_payload_type, uint8_t *rx_payload_type,
+                         RtpAudioPayloads *rx_payloads = nullptr) const;
+  bool received_audio_format_(uint8_t pt, AudioFormat *format) const;
+
+  struct UdpTransaction {
+    SipSignalingString request;
+    uint32_t ip_v4{0};
+    uint16_t port{0};
+    uint32_t next_ms{0};
+    uint32_t deadline_ms{0};
+    uint16_t interval_ms{500};
+    uint8_t retries{0};
+    // Despite the historical type name, reliable transports use the same
+    // record for their response deadline; only UDP retransmits the request.
+    bool udp{true};
+    bool completed{false};
+    void clear() {
+      this->request.clear();
+      this->ip_v4 = 0;
+      this->port = 0;
+      this->next_ms = 0;
+      this->deadline_ms = 0;
+      this->interval_ms = 500;
+      this->retries = 0;
+      this->udp = true;
+      this->completed = false;
+    }
+    bool empty() const { return this->request.empty(); }
+  };
+
+  struct DeferredUdpResponse {
+    SipSignalingString response;
+    uint32_t ip_v4{0};
+    uint16_t port{0};
+    uint32_t next_ms{0};
+    uint32_t deadline_ms{0};
+    uint16_t interval_ms{20};
+    uint8_t retries{0};
+    void clear() {
+      this->response.clear();
+      this->ip_v4 = 0;
+      this->port = 0;
+      this->next_ms = 0;
+      this->deadline_ms = 0;
+      this->interval_ms = 20;
+      this->retries = 0;
+    }
+    bool empty() const { return this->response.empty(); }
+  };
+
+  struct CompletedServerTransaction {
+    std::string method;
+    std::string call_id;
+    std::string branch;
+    std::string from_tag;
+    std::string to_tag;
+    SipSignalingString response;
+    uint32_t cseq{0};
+    uint32_t peer_ip_v4{0};
+    uint16_t peer_port{0};
+    uint16_t status{0};
+    uint32_t completed_ms{0};
+    uint32_t next_retransmit_ms{0};
+    uint32_t deadline_ms{0};
+    uint16_t retransmit_interval_ms{500};
+    uint8_t retransmits{0};
+    bool udp{false};
+    bool awaiting_ack{false};
+    void clear() {
+      this->method.clear();
+      this->call_id.clear();
+      this->branch.clear();
+      this->from_tag.clear();
+      this->to_tag.clear();
+      this->response.clear();
+      this->cseq = 0;
+      this->peer_ip_v4 = 0;
+      this->peer_port = 0;
+      this->status = 0;
+      this->completed_ms = 0;
+      this->next_retransmit_ms = 0;
+      this->deadline_ms = 0;
+      this->retransmit_interval_ms = 500;
+      this->retransmits = 0;
+      this->udp = false;
+      this->awaiting_ack = false;
+    }
+    bool empty() const { return this->response.empty(); }
+  };
+
+  struct CompletedInviteClientTransaction {
+    std::string call_id;
+    std::string branch;
+    SipSignalingString ack;
+    uint32_t cseq{0};
+    uint32_t response_ip_v4{0};
+    uint32_t ack_ip_v4{0};
+    uint16_t ack_port{0};
+    uint32_t completed_ms{0};
+    bool udp{true};
+    void clear() {
+      this->call_id.clear();
+      this->branch.clear();
+      this->ack.clear();
+      this->cseq = 0;
+      this->response_ip_v4 = 0;
+      this->ack_ip_v4 = 0;
+      this->ack_port = 0;
+      this->completed_ms = 0;
+      this->udp = true;
+    }
+    bool empty() const { return this->ack.empty(); }
+  };
+
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  struct PendingVideoDirectionInvite {
+    UdpTransaction transaction;
+    std::string branch;
+    SipSignalingString offered_sdp;
+    uint32_t cseq{0};
+    uint32_t session_version{0};
+    uint32_t response_deadline_ms{0};
+    uint32_t retry_at_ms{0};
+    bool target_send{false};
+    bool previous_send{false};
+    bool waiting_retry{false};
+    uint8_t retry_count{0};
+
+    void clear() {
+      this->transaction.clear();
+      this->branch.clear();
+      this->offered_sdp.clear();
+      this->cseq = 0;
+      this->session_version = 0;
+      this->response_deadline_ms = 0;
+      this->retry_at_ms = 0;
+      this->target_send = false;
+      this->previous_send = false;
+      this->waiting_retry = false;
+      this->retry_count = 0;
+    }
+    bool pending() const {
+      return this->cseq != 0 || this->waiting_retry;
+    }
+  };
+#endif
+
+  std::unique_ptr<ReferDialog, ReferDeleter> refer_dialog_;
+  bool refer_context_active_{false};
+  bool refer_retiring_{false};
+  // Main-loop view of the SIP owner's original-ended/candidate-pending phase.
+  std::atomic<bool> refer_media_waiting_{false};
+  uint32_t refer_cseq_{0};
+  uint32_t refer_expires_{0};
+  SipSignalType refer_signal_type_{SipSignalType::PROTOCOL_ERROR};
+  uint16_t refer_status_{0};
+  bool refer_signal_pending_{false};
+  std::string logical_call_id_;
+  std::string logical_wire_id_;
+  std::string refer_wire_id_;
+
+  uint16_t sip_port_{5060};
+  uint16_t rtp_port_{40000};
+  size_t udp_max_payload_{UDP_SAFE_AUDIO_PAYLOAD_BYTES};
+  bool task_stacks_in_psram_{false};
+  std::atomic<uint32_t> remote_ip_v4_{0};
+  std::atomic<uint32_t> remote_rtp_ip_v4_{0};
+  std::atomic<uint16_t> remote_sip_port_{5060};
+  std::atomic<uint16_t> remote_rtp_port_{0};
+  std::atomic<uint16_t> rtp_sequence_{0};
+  std::atomic<uint32_t> rtp_timestamp_{0};
+  uint32_t rtp_ssrc_{0x49434150};
+
+  std::string call_id_;
+  std::string local_tag_;
+  std::string remote_tag_;
+  std::string branch_;
+  std::string local_uri_;
+  std::string local_contact_uri_;
+  std::string remote_uri_;
+  std::string remote_target_uri_;
+  std::string last_invite_via_;
+  std::string last_invite_from_;
+  std::string last_invite_to_;
+  std::string last_invite_cseq_;
+  SipSignalingString last_invite_response_;
+  uint32_t last_invite_cseq_number_{0};
+  uint32_t remote_dialog_cseq_{0};
+  uint32_t last_invite_peer_ip_v4_{0};
+  uint16_t last_invite_peer_port_{0};
+  struct SipIdentity {
+    std::string route;
+    std::string name;
+    void clear() {
+      std::string{}.swap(this->route);
+      std::string{}.swap(this->name);
+    }
+  } caller_, destination_;
+  bool peer_supports_from_change_{false};
+  bool connected_identity_sent_{false};
+  bool dialog_originated_{false};
+  bool peer_directional_audio_v1_{false};
+  bool remote_directional_audio_v1_{false};
+  bool delayed_offer_pending_{false};
+  CompletedServerTransaction completed_invite_;
+  CompletedServerTransaction completed_control_;
+  CompletedInviteClientTransaction completed_invite_client_;
+  bool terminate_after_invite_ack_{false};
+  // Only the SIP task reads sockets. Share its TCP/UDP receive scratch so
+  // nested parsing and logging do not retain 3 KiB of task-local buffers.
+  std::array<char, 2048> sip_rx_scratch_{};
+  AudioFormatList offer_tx_formats_{};
+  AudioFormatList offer_rx_formats_{};
+  RtpAudioPayloads negotiated_rx_payloads_{};
+  RtpAudioPayloads local_offered_rx_payloads_{};
+  AudioFormatList local_offered_tx_formats_{};
+  bool local_offered_directional_audio_v1_{false};
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+  PcmReceiveConverter pcm_receive_converter_;
+#endif
+  std::atomic<bool> audio_receive_enabled_{true};
+  AudioFormat selected_tx_format_{DEFAULT_AUDIO_FORMAT};
+  AudioFormat selected_rx_format_{DEFAULT_AUDIO_FORMAT};
+  uint8_t rtp_tx_payload_type_{96};
+  uint8_t rtp_rx_payload_type_{96};
+  mutable portMUX_TYPE media_config_lock_ = portMUX_INITIALIZER_UNLOCKED;
+#ifdef USE_ESPHOME_VOIP_STACK_OPUS
+  OpusRtpCodec opus_codec_{};
+  bool opus_codec_ready_{false};
+#endif
+  // Even values are stable; odd values mean an SDP proposal is being parsed
+  // into temporary live fields. Realtime readers compare the epoch before
+  // publishing a packet/frame, which avoids both blocking and ABA races.
+  std::atomic<uint32_t> media_proposal_epoch_{0};
+  // RFC 3264 matches media streams by m-line position. Keep only the bounded
+  // original m-lines while answering an offer; media payload buffers remain
+  // owned by their dedicated audio/video paths.
+  static constexpr size_t kMaxSdpMediaLines = 8;
+  struct RemoteMediaShape {
+    SipSignalingString lines;
+    uint16_t offsets[kMaxSdpMediaLines + 1]{};
+    uint8_t count{0};
+    int8_t audio_index{-1};
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+    int8_t video_index{-1};
+#endif
+    bool overflow{false};
+
+    void clear() {
+      this->lines.clear();
+      this->count = 0;
+      this->audio_index = -1;
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+      this->video_index = -1;
+#endif
+      this->overflow = false;
+      this->offsets[0] = 0;
+    }
+    bool append(const std::string &line) {
+      if (this->count >= kMaxSdpMediaLines ||
+          this->lines.size() + line.size() > UINT16_MAX) {
+        this->overflow = true;
+        return false;
+      }
+      this->lines.append(line.data(), line.size());
+      this->offsets[++this->count] = this->lines.size();
+      return true;
+    }
+    bool empty() const { return this->count == 0; }
+    std::string line(size_t index) const {
+      if (index >= this->count) return {};
+      return this->lines.substr(this->offsets[index],
+                                this->offsets[index + 1] -
+                                    this->offsets[index]);
+    }
+  } remote_media_shape_;
+  struct SipTcpFlow {
+    std::atomic<int> socket{-1};
+    std::atomic<uint32_t> peer_ip{0}, target_ip{0};
+    std::atomic<uint16_t> target_port{0};
+    std::atomic<bool> connect_requested{false}, close_requested{false};
+    SipSignalingString rx_buffer, pending;
+    int connecting_socket{-1};
+    uint32_t connect_deadline{0}, connecting_ip{0};
+    uint16_t connecting_port{0};
+
+    void swap(SipTcpFlow &other) {
+      auto exchange = [](auto &left, auto &right) {
+        right.store(left.exchange(right.load(std::memory_order_acquire), std::memory_order_acq_rel),
+                    std::memory_order_release);
+      };
+      exchange(socket, other.socket);
+      exchange(peer_ip, other.peer_ip);
+      exchange(target_ip, other.target_ip);
+      exchange(target_port, other.target_port);
+      exchange(connect_requested, other.connect_requested);
+      exchange(close_requested, other.close_requested);
+      using std::swap;
+      swap(rx_buffer, other.rx_buffer);
+      swap(pending, other.pending);
+      swap(connecting_socket, other.connecting_socket);
+      swap(connect_deadline, other.connect_deadline);
+      swap(connecting_ip, other.connecting_ip);
+      swap(connecting_port, other.connecting_port);
+    }
+  };
+  SipTcpFlow tcp_flow_;
+  struct ReferDialog {
+    SipTcpFlow tcp_flow_;
+    bool remote_sip_tcp_{false};
+    std::string owner_call_id, target_uri;
+    bool owner_invite_ended{false}, reporter_available{true};
+    CompletedServerTransaction accepted_refer;
+    std::string call_id_, local_tag_, remote_tag_, branch_;
+    std::string local_uri_, local_contact_uri_, remote_uri_, remote_target_uri_;
+    std::string last_invite_via_, last_invite_from_, last_invite_to_, last_invite_cseq_;
+    SipSignalingString last_invite_response_;
+    uint32_t last_invite_cseq_number_{0}, remote_dialog_cseq_{0}, last_invite_peer_ip_v4_{0};
+    uint16_t last_invite_peer_port_{0};
+    SipIdentity caller_, destination_;
+    bool dialog_originated_{false}, peer_supports_from_change_{false}, connected_identity_sent_{false};
+    bool outgoing_invite_pending_{false}, cancel_requested_{false};
+    bool delayed_offer_pending_{false}, terminate_after_invite_ack_{false}, peer_directional_audio_v1_{false};
+    uint32_t cseq_{1}, invite_cseq_{1}, sdp_session_id_{0}, sdp_session_version_{0};
+    uint32_t remote_ip_v4_{0};
+    uint16_t remote_sip_port_{5060};
+    CompletedServerTransaction completed_invite_, completed_control_;
+    CompletedInviteClientTransaction completed_invite_client_;
+    UdpTransaction pending_invite_, pending_cancel_, pending_bye_, pending_update_;
+    UdpTransaction pending_notify_, pending_notify_final_;
+    AudioFormat selected_tx_format_{DEFAULT_AUDIO_FORMAT}, selected_rx_format_{DEFAULT_AUDIO_FORMAT};
+    uint8_t rtp_tx_payload_type_{96}, rtp_rx_payload_type_{96};
+    RtpAudioPayloads negotiated_rx_payloads_, local_offered_rx_payloads_;
+    AudioFormatList local_offered_tx_formats_;
+    bool remote_directional_audio_v1_{false}, local_offered_directional_audio_v1_{false};
+    uint32_t remote_rtp_ip_v4_{0};
+    uint16_t remote_rtp_port_{0};
+    RemoteMediaShape remote_media_shape_;
+  };
+
+  struct CompletedRefer {
+    CompletedServerTransaction accepted, control;
+    CompletedInviteClientTransaction invite;
+    uint32_t expires_ms{0};
+  };
+  std::array<std::unique_ptr<CompletedRefer, ReferDeleter>, 4> completed_refers_{};
+
+  class ReferScope {
+   public:
+    explicit ReferScope(SipTransport &transport);
+    ~ReferScope();
+    void commit() { this->committed_ = true; }
+   private:
+    SipTransport &transport_;
+    bool committed_{false};
+  };
+
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  EncodedVideoSource *video_source_{nullptr};
+  EncodedVideoSink *video_sink_{nullptr};
+  std::unique_ptr<VideoRtpSession> video_session_;
+  VideoCodec video_codec_{VideoCodec::JPEG};
+  uint16_t video_rtp_port_{40002};
+  uint8_t video_offer_payload_type_{103};
+  size_t video_max_rtp_payload_{1200};
+  bool video_offered_{false};
+  bool video_negotiated_{false};
+  bool video_send_enabled_{false};
+  bool video_receive_enabled_{false};
+  std::atomic<bool> video_send_requested_{true};
+  uint32_t remote_video_ip_v4_{0};
+  uint16_t remote_video_rtp_port_{0};
+  uint32_t remote_video_rtcp_ip_v4_{0};
+  uint16_t remote_video_rtcp_port_{0};
+  VideoCapability negotiated_video_capability_{};
+  PendingVideoDirectionInvite pending_video_direction_invite_{};
+  CompletedInviteClientTransaction completed_video_direction_invite_{};
+  SipSignalingString confirmed_local_sdp_;
+#endif
+  uint32_t sdp_session_id_{0};
+  uint32_t sdp_session_version_{0};
+  uint32_t cseq_{1};
+  uint32_t invite_cseq_{1};
+  UdpTransaction pending_invite_;
+  UdpTransaction pending_cancel_;
+  UdpTransaction pending_bye_;
+  UdpTransaction pending_update_;
+  DeferredUdpResponse pending_provisional_response_;
+
+  int sip_socket_{-1};
+  // A private loopback datagram socket is part of the SIP select set. It is a
+  // self-pipe equivalent for cross-task commands: no polling and no synthetic
+  // packet ever enters the real SIP listener.
+  int sip_wake_socket_{-1};
+  uint16_t sip_wake_port_{0};
+  int sip_tcp_listener_socket_{-1};
+  mutable Mutex tcp_tx_pending_mutex_;
+  mutable Mutex tcp_send_mutex_;
+  mutable Mutex dialog_mutex_;
+  // The main-loop FSM starts media after deferred SIP signals, while the SIP
+  // task can tear it down immediately on CANCEL/BYE. Keep configure/start/stop
+  // of the shared audio and optional video children under one lifecycle lock.
+  // Lock order, when both are needed, is dialog_mutex_ -> media_lifecycle_mutex_.
+  mutable Mutex media_lifecycle_mutex_;
+  mutable Mutex rtp_socket_mutex_;
+  int rtp_socket_{-1};
+  TaskHandle_t sip_task_handle_{nullptr};
+  StaticTask_t sip_task_tcb_{};
+  StackType_t *sip_task_stack_{nullptr};
+  SemaphoreHandle_t sip_task_done_{nullptr};
+  StaticSemaphore_t sip_task_done_storage_{};
+  TaskHandle_t rtp_task_handle_{nullptr};
+  StaticTask_t rtp_task_tcb_{};
+  StackType_t *rtp_task_stack_{nullptr};
+  // Distinct signals are mandatory: call cleanup completion must never be
+  // mistaken for final worker exit during component destruction.
+  SemaphoreHandle_t rtp_cleanup_done_{nullptr};
+  StaticSemaphore_t rtp_cleanup_done_storage_{};
+  SemaphoreHandle_t rtp_task_done_{nullptr};
+  StaticSemaphore_t rtp_task_done_storage_{};
+  std::atomic<bool> running_{false};
+  std::atomic<bool> transport_stopping_{false};
+  std::atomic<bool> rtp_running_{false};
+  std::atomic<bool> rtp_task_quiesced_{true};
+  std::atomic<bool> rtp_task_terminate_{false};
+  // Teardown is executed by the already-persistent RTP worker after the
+  // call-path run flag is gated off. CLEANING remains visible until every
+  // subordinate worker has actually joined, preventing a re-INVITE from
+  // resurrecting the same VideoRtpSession concurrently.
+  std::atomic<MediaLifecyclePhase> media_lifecycle_phase_{
+      MediaLifecyclePhase::IDLE};
+  std::atomic<bool> media_active_{false};
+  std::atomic<bool> outgoing_invite_pending_{false};
+  std::atomic<bool> cancel_requested_{false};
+  std::atomic<bool> remote_sip_tcp_{false};
+  std::atomic<uint32_t> rtp_tx_packets_{0};
+  std::atomic<uint32_t> rtp_rx_packets_{0};
+  std::atomic<uint32_t> rtp_tx_bytes_{0};
+  std::atomic<uint32_t> rtp_rx_bytes_{0};
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO_DEBUG
+  uint32_t audio_tx_slow_send_calls_{0};
+  uint32_t audio_tx_send_failures_{0};
+  uint32_t audio_tx_max_send_us_{0};
+  uint32_t audio_tx_last_debug_log_ms_{0};
+#endif
+  std::atomic<uint16_t> last_sip_status_code_{0};
+  std::atomic<uint8_t> last_sip_event_{0};
+  std::atomic<uint32_t> latched_rtp_ip_v4_{0};
+  std::atomic<uint16_t> latched_rtp_port_{0};
+  std::atomic<uint32_t> latched_rtp_ssrc_{0};
+  std::atomic<bool> rtp_ssrc_latched_{false};
+};
+
+}  // namespace voip_stack
+}  // namespace esphome
+
+#endif  // USE_ESP32 && USE_ESPHOME_VOIP_SIP_TRANSPORT

@@ -1,0 +1,569 @@
+#include "voip_stack.h"
+
+#ifdef USE_ESP32
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+
+#include <esp_timer.h>
+
+#include "esphome/core/hal.h"
+#include "esphome/core/log.h"
+
+#include "audio_core_audio_utils.h"
+
+namespace esphome {
+namespace voip_stack {
+
+static const char *const TAG = "voip_stack.audio";
+
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+void VoipStack::debug_log_pcm_level_(const char *label, const uint8_t *pcm, size_t bytes,
+                                       const AudioFormat &format,
+                                       uint32_t &last_log_ms, uint32_t &frame_count) {
+  frame_count++;
+  const uint32_t now = millis();
+  if (now - last_log_ms < 1000)
+    return;
+  last_log_ms = now;
+
+  const size_t samples = bytes / sizeof(int16_t);
+  if (pcm == nullptr || samples == 0) {
+    ESP_LOGI(TAG, "AudioDebug[%s]: frames=%u bytes=%u empty state=%s",
+             label, frame_count, (unsigned) bytes, this->get_call_state_str());
+    return;
+  }
+
+  if (format.pcm_format != PcmFormat::S16LE) {
+    ESP_LOGI(TAG,
+             "AudioDebug[%s]: frames=%u bytes=%u format=%u:%u:%u:%u "
+             "levels=skipped_non_s16 "
+             "voip_volume=%.3f state=%s",
+             label, frame_count, (unsigned) bytes, (unsigned) format.sample_rate, (unsigned) format.pcm_format,
+             (unsigned) format.channels, (unsigned) format.frame_ms, this->volume_.load(std::memory_order_relaxed),
+             this->get_call_state_str());
+    return;
+  }
+
+  const auto levels = compute_levels_dbfs_i16(reinterpret_cast<const int16_t *>(pcm), samples);
+  const char *path = "direct";
+  ESP_LOGI(TAG,
+           "AudioDebug[%s]: frames=%u bytes=%u samples=%u peak=%u "
+           "peak_dbfs=%.1f rms_dbfs=%.1f "
+           "voip_volume=%.3f state=%s path=%s",
+           label, frame_count, (unsigned) bytes, (unsigned) samples, (unsigned) levels.peak, levels.peak_dbfs,
+           levels.rms_dbfs, this->volume_.load(std::memory_order_relaxed), this->get_call_state_str(), path);
+}
+#endif
+
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+namespace {
+static uint32_t frames_for_bytes(size_t bytes, size_t frame_bytes) {
+  if (bytes == 0 || frame_bytes == 0)
+    return 0;
+  return static_cast<uint32_t>((bytes + frame_bytes - 1) / frame_bytes);
+}
+
+static TickType_t ticks_until_deadline_us(int64_t deadline_us) {
+  const int64_t remaining_us = deadline_us - esp_timer_get_time();
+  if (remaining_us <= 0)
+    return 0;
+  constexpr uint64_t us_per_second = 1000000;
+  const uint64_t ticks =
+      (static_cast<uint64_t>(remaining_us) * configTICK_RATE_HZ + us_per_second - 1) / us_per_second;
+  return static_cast<TickType_t>(std::max<uint64_t>(1, ticks));
+}
+}  // namespace
+
+// === TX Task (Core 0) - Mic to Network ===
+
+size_t VoipStack::tx_audio_buffer_bytes_() const {
+  const size_t frame_bytes = this->tx_audio_max_chunk_bytes_();
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_STACK_MIC
+  // esp_audio_stack already owns the realtime I2S/AFE buffering and emits
+  // regular processed frames. Keep only enough VoIP queue to bridge scheduler
+  // jitter into the network task.
+  return std::max<size_t>(frame_bytes * 6, frame_bytes + 1024);
+#else
+  return std::max<size_t>(frame_bytes * 16, frame_bytes + 4096);
+#endif
+}
+
+void VoipStack::tx_task(void *param) {
+  static_cast<VoipStack *>(param)->tx_task_();
+}
+
+bool VoipStack::is_tx_stream_ready_() const {
+  return this->audio_devices_active_.load(std::memory_order_acquire) &&
+         this->call_state_.load(std::memory_order_acquire) == CallState::IN_CALL &&
+         this->get_current_tx_audio_format_().is_valid() &&
+         this->transport_ != nullptr && this->transport_->is_connected();
+}
+
+void VoipStack::send_chunk_(const uint8_t *data, size_t length) {
+  if (!this->is_tx_stream_ready_())
+    return;
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  if (this->audio_debug_) {
+    const AudioFormat tx_format = this->get_current_tx_audio_format_();
+    this->debug_log_pcm_level_("tx_network", data, length, tx_format, this->audio_debug_last_tx_log_ms_,
+                               this->audio_debug_tx_frames_);
+  }
+#endif
+  this->transport_->send_audio_frame(data, length);
+}
+
+void VoipStack::process_tx_chunk_(const uint8_t *audio_chunk) {
+  this->send_chunk_(audio_chunk, this->tx_audio_chunk_bytes_());
+}
+
+bool VoipStack::read_tx_chunk_(uint8_t *audio_chunk) {
+  const size_t frame_bytes = this->tx_audio_chunk_bytes_();
+  return this->mic_buffer_ != nullptr &&
+         this->mic_buffer_->read(audio_chunk, frame_bytes, 0) == frame_bytes;
+}
+
+bool VoipStack::write_mic_buffer_(const uint8_t *data, size_t len) {
+  if (this->mic_buffer_ == nullptr || data == nullptr || len == 0) {
+    return false;
+  }
+  const size_t frame_bytes = this->tx_audio_chunk_bytes_();
+  const size_t capacity = this->tx_audio_buffer_bytes_();
+  size_t skipped = 0;
+  if (len > capacity) {
+    // RingBuffer::write() cannot accept one item larger than its capacity.
+    // Keep the newest PCM instead of losing the whole callback or preserving
+    // audio that is already stale by the time the network task can send it.
+    skipped = len - capacity;
+    data += skipped;
+    len = capacity;
+  }
+  const size_t free_before = this->mic_buffer_->free();
+  const size_t replaced = free_before < len ? len - free_before : 0;
+  const size_t written = this->mic_buffer_->write(data, len);
+  const size_t dropped = skipped + replaced + (written < len ? len - written : 0);
+  if (dropped > 0) {
+    this->media_tx_queue_drops_.fetch_add(frames_for_bytes(dropped, frame_bytes), std::memory_order_relaxed);
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+    this->media_tx_queue_drop_bytes_.fetch_add(static_cast<uint32_t>(dropped), std::memory_order_relaxed);
+#endif
+  }
+  if (written > 0 && this->tx_task_handle_ != nullptr) {
+    xTaskNotifyGive(this->tx_task_handle_);
+  }
+  return skipped == 0 && written == len;
+}
+
+void VoipStack::tx_task_() {
+  ESP_LOGD(TAG, "TX task started");
+
+  uint8_t *const audio_chunk = this->tx_audio_chunk_;
+  int64_t next_send_at_us = 0;
+  uint8_t paced_frame_ms = 0;
+
+  while (true) {
+    if (!this->is_tx_stream_ready_()) {
+      next_send_at_us = 0;
+      paced_frame_ms = 0;
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+
+    if (this->mic_buffer_ == nullptr) {
+      next_send_at_us = 0;
+      paced_frame_ms = 0;
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+
+    const AudioFormat tx_format = this->get_current_tx_audio_format_();
+    const size_t frame_bytes = this->tx_audio_chunk_bytes_();
+    if (frame_bytes == 0 || tx_format.frame_ms == 0) {
+      next_send_at_us = 0;
+      paced_frame_ms = 0;
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+
+    if (paced_frame_ms != tx_format.frame_ms) {
+      next_send_at_us = 0;
+      paced_frame_ms = tx_format.frame_ms;
+    }
+
+    if (this->mic_buffer_->available() < frame_bytes) {
+      this->media_tx_queue_depth_.store(0, std::memory_order_relaxed);
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+    if (next_send_at_us != 0 && now_us < next_send_at_us) {
+      const TickType_t wait_ticks = ticks_until_deadline_us(next_send_at_us);
+      if (wait_ticks > 0) {
+        ulTaskNotifyTake(pdTRUE, wait_ticks);
+        continue;
+      }
+    }
+
+    if (!this->read_tx_chunk_(audio_chunk))
+      continue;
+    this->process_tx_chunk_(audio_chunk);
+
+    const int64_t frame_interval_us = static_cast<int64_t>(tx_format.frame_ms) * 1000;
+    // Preserve capture-clock debt after a late wakeup. The bounded microphone
+    // queue limits catch-up while preventing scheduler stalls from becoming
+    // permanent PCM loss.
+    next_send_at_us = next_send_at_us == 0
+                          ? esp_timer_get_time() + frame_interval_us
+                          : next_send_at_us + frame_interval_us;
+
+    this->media_tx_queue_depth_.store(
+        static_cast<uint32_t>(this->mic_buffer_->available() / std::max<size_t>(1, frame_bytes)),
+        std::memory_order_relaxed);
+  }
+}
+
+// === Microphone Callback ===
+
+void VoipStack::on_microphone_data_(const uint8_t *data, size_t len) {
+  if (!this->is_tx_stream_ready_()) {
+    return;
+  }
+  if (this->mic_buffer_ == nullptr || data == nullptr || len == 0) {
+    return;
+  }
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  if (this->audio_debug_) {
+    const uint32_t now = millis();
+    const uint32_t delta = this->audio_debug_last_mic_callback_ms_ == 0
+                               ? 0
+                               : now - this->audio_debug_last_mic_callback_ms_;
+    this->audio_debug_last_mic_callback_ms_ = now;
+    this->audio_debug_mic_callbacks_++;
+    if (now - this->audio_debug_last_mic_log_ms_ >= 1000) {
+      const AudioFormat tx_format = this->get_current_tx_audio_format_();
+      this->audio_debug_last_mic_log_ms_ = now;
+      ESP_LOGI(TAG,
+               "AudioDebug[mic_callback]: callbacks=%u len=%u delta_ms=%u "
+               "tx_frame_bytes=%u "
+               "accum_available=%u tx_queue_depth=%u tx_drops=%u tx_drop_bytes=%u "
+               "tx_format=%u:%u:%u:%u state=%s",
+               (unsigned) this->audio_debug_mic_callbacks_, (unsigned) len, (unsigned) delta,
+               (unsigned) this->tx_audio_chunk_bytes_(), (unsigned) this->mic_buffer_->available(),
+               (unsigned) this->media_tx_queue_depth_.load(std::memory_order_relaxed),
+               (unsigned) this->media_tx_queue_drops_.load(std::memory_order_relaxed),
+               (unsigned) this->media_tx_queue_drop_bytes_.load(std::memory_order_relaxed),
+               (unsigned) tx_format.sample_rate, (unsigned) tx_format.pcm_format, (unsigned) tx_format.channels,
+               (unsigned) tx_format.frame_ms, this->get_call_state_str());
+    }
+  }
+#endif
+
+  // Skip our gain when esp_audio_stack owns the mic_gain entity (already
+  // applied upstream).
+  int16_t *mic_converted = this->mic_converted_.load(std::memory_order_acquire);
+  const float effective_gain = mic_converted != nullptr
+      ? this->mic_gain_.load(std::memory_order_relaxed)
+      : 1.0f;
+  const bool needs_processing =
+      mic_converted != nullptr && (effective_gain != 1.0f || this->dc_offset_removal_);
+
+  if (needs_processing) {
+    const int16_t *src = reinterpret_cast<const int16_t *>(data);
+    const size_t total_samples = len / sizeof(int16_t);
+    // Chunk by MIC_CONVERTED_SAMPLES so a long mic frame doesn't overflow
+    // the staging buffer when gain/DC processing is on.
+    size_t off = 0;
+    while (off < total_samples) {
+      const size_t chunk = std::min(total_samples - off, this->mic_processing_samples_());
+      if (this->dc_offset_removal_) {
+        const uint8_t channels = this->get_current_tx_audio_format_().channels;
+        for (size_t i = 0; i < chunk; i++) {
+          mic_converted[i] = scale_sample(this->dc_blockers_[this->dc_channel_phase_].process(src[off + i]),
+                                          effective_gain);
+          if (++this->dc_channel_phase_ >= channels) this->dc_channel_phase_ = 0;
+        }
+      } else {
+        scale_block_i16(src + off, mic_converted, chunk, effective_gain);
+      }
+      const size_t bytes = chunk * sizeof(int16_t);
+      this->write_mic_buffer_(reinterpret_cast<const uint8_t *>(mic_converted), bytes);
+      off += chunk;
+    }
+  } else {
+    this->write_mic_buffer_(data, len);
+  }
+}
+#endif  // USE_ESPHOME_VOIP_STACK_MIC
+
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+void VoipStack::rx_task(void *param) {
+  static_cast<VoipStack *>(param)->rx_task_();
+}
+
+void VoipStack::enqueue_rx_frame_(const TransportAudioFrame &frame) {
+  if (this->rx_jitter_buffer_ == nullptr || frame.pcm == nullptr || frame.bytes == 0)
+    return;
+  const AudioFormat rx_format = frame.format_packed != 0
+                                    ? unpack_audio_format(frame.format_packed)
+                                    : this->get_current_rx_audio_format_();
+  const size_t expected = rx_format.nominal_frame_bytes();
+  if ((rx_format.codec == AudioCodec::PCM && frame.bytes != expected) ||
+      frame.bytes > this->rx_jitter_frame_alloc_bytes_)
+    return;
+  if (frame.source_changed) {
+    this->rx_jitter_buffer_->reset();
+  }
+
+  const auto before = this->rx_jitter_buffer_->counters();
+  RtpJitterBuffer::Frame jitter_frame;
+  jitter_frame.pcm = frame.pcm;
+  jitter_frame.bytes = frame.bytes;
+  jitter_frame.sequence = frame.sequence;
+  jitter_frame.timestamp = frame.timestamp;
+  jitter_frame.has_metadata = frame.has_rtp_metadata;
+  jitter_frame.source_changed = frame.source_changed;
+  jitter_frame.format_packed = frame.format_packed;
+  if (this->rx_jitter_buffer_->push(jitter_frame)) {
+    if (this->rx_task_handle_ != nullptr) {
+      xTaskNotifyGive(this->rx_task_handle_);
+    }
+  }
+  const auto after = this->rx_jitter_buffer_->counters();
+  this->media_rx_queue_depth_.store(after.depth, std::memory_order_relaxed);
+  if (after.drops > before.drops) {
+    this->media_rx_queue_drops_.fetch_add(after.drops - before.drops, std::memory_order_relaxed);
+  }
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  if (after.late > before.late) {
+    this->audio_debug_rx_late_frames_.fetch_add(after.late - before.late, std::memory_order_relaxed);
+  }
+  if (after.missing > before.missing) {
+    this->audio_debug_rx_missing_frames_.fetch_add(after.missing - before.missing, std::memory_order_relaxed);
+  }
+  if (after.duplicates > before.duplicates) {
+    this->audio_debug_rx_duplicate_frames_.fetch_add(after.duplicates - before.duplicates, std::memory_order_relaxed);
+  }
+#endif
+}
+
+void VoipStack::play_rx_frame_(const uint8_t *pcm, size_t bytes, SilenceReason silence_reason, TickType_t ticks_to_wait,
+                             uint32_t revision) {
+  if (this->speaker_ == nullptr || pcm == nullptr || bytes == 0)
+    return;
+  if (silence_reason == SilenceReason::NONE && this->rx_silence_chunk_ != nullptr &&
+      this->volume_.load(std::memory_order_relaxed) <= 0.001f) {
+    pcm = this->rx_silence_chunk_;
+    silence_reason = SilenceReason::MUTED_SINK;
+  }
+
+  size_t offset = 0;
+  while (offset < bytes && this->audio_devices_active_.load(std::memory_order_acquire) &&
+         this->call_state_.load(std::memory_order_acquire) == CallState::IN_CALL &&
+         this->rx_audio_revision_.load(std::memory_order_acquire) == revision) {
+    const TickType_t started = xTaskGetTickCount();
+    const size_t written = this->speaker_->play(pcm + offset, bytes - offset, ticks_to_wait);
+    if (written == 0) {
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+      this->audio_debug_speaker_short_writes_.fetch_add(1, std::memory_order_relaxed);
+#endif
+      // Silence/PLC callers already own their frame deadline. Real received
+      // audio stays in the existing decode buffer until the sink accepts it.
+      if (ticks_to_wait == 0) break;
+      const TickType_t elapsed = xTaskGetTickCount() - started;
+      if (elapsed < ticks_to_wait) {
+        // A stopped or failed sink may return immediately instead of waiting.
+        // Yield cooperatively; call termination wakes this same RX task.
+        ulTaskNotifyTake(pdTRUE, ticks_to_wait - elapsed);
+      }
+      continue;
+    }
+    if (written < bytes - offset) {
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+      this->audio_debug_speaker_short_writes_.fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+    offset += written;
+  }
+  if (silence_reason != SilenceReason::NONE) {
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+    this->audio_debug_rx_silence_frames_.fetch_add(1, std::memory_order_relaxed);
+#endif
+  }
+}
+
+void VoipStack::play_silence_frame_(SilenceReason reason, TickType_t ticks_to_wait, uint32_t revision) {
+  const size_t silence_bytes = this->get_current_rx_audio_format_().nominal_frame_bytes();
+  if (this->rx_silence_chunk_ != nullptr && silence_bytes <= this->rx_audio_chunk_alloc_bytes_) {
+    this->play_rx_frame_(this->rx_silence_chunk_, silence_bytes, reason, ticks_to_wait, revision);
+  }
+}
+
+void VoipStack::rx_task_() {
+  ESP_LOGD(TAG, "RX playout task started");
+  uint32_t previous_format_packed = 0;
+  uint32_t previous_revision = UINT32_MAX;
+
+  while (true) {
+    if (!this->audio_devices_active_.load(std::memory_order_acquire) ||
+        this->call_state_.load(std::memory_order_acquire) != CallState::IN_CALL) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+
+    const uint32_t revision = this->rx_audio_revision_.load(std::memory_order_acquire);
+    if (revision != previous_revision) {
+      previous_format_packed = 0;
+      previous_revision = revision;
+    }
+    const AudioFormat rx_format = this->get_current_rx_audio_format_();
+    if (!rx_format.is_valid()) {
+      ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+      continue;
+    }
+    const uint64_t frame_tick_numerator =
+        static_cast<uint64_t>(rx_format.frame_ms) * configTICK_RATE_HZ;
+    const TickType_t frame_ticks = static_cast<TickType_t>(
+        std::max<uint64_t>(1, (frame_tick_numerator + 999) / 1000));
+    // A sink may go idle before the first RTP packet arrives. Deliver media
+    // through play(), whose speaker contract starts it again as needed; waiting
+    // for is_running() here would prevent that restart indefinitely.
+    uint8_t *network_buffer = this->rx_network_chunk_;
+    size_t network_bytes = 0;
+    uint32_t format_packed = 0;
+    bool source_changed = false;
+    const auto read_result = this->rx_jitter_buffer_ != nullptr
+                                 ? this->rx_jitter_buffer_->read(network_buffer, this->rx_jitter_frame_alloc_bytes_,
+                                       nullptr, nullptr, nullptr, &network_bytes,
+                                       &source_changed, &format_packed)
+                                 : RtpJitterBuffer::ReadResult::BUFFERING;
+    if (this->rx_audio_revision_.load(std::memory_order_acquire) != revision) continue;
+    if (this->rx_jitter_buffer_ != nullptr) {
+      this->media_rx_queue_depth_.store(this->rx_jitter_buffer_->depth(), std::memory_order_relaxed);
+    }
+    if (read_result == RtpJitterBuffer::ReadResult::FRAME) {
+      this->rx_underrun_start_ms_.store(0, std::memory_order_relaxed);
+      // The downstream speaker/mixer owns the hardware cadence. Blocking here
+      // for up to one frame gives backpressure when that buffer is full; adding
+      // an unconditional delay after a successful write double-paces playout
+      // and lets the RTP queue grow until audible gaps appear.
+      const AudioFormat frame_format = format_packed != 0 ? unpack_audio_format(format_packed) : rx_format;
+      size_t frame_bytes = network_bytes;
+      const uint8_t *playout = network_buffer;
+      const uint32_t current_format_packed = pack_audio_format(frame_format);
+      if (source_changed || previous_format_packed != current_format_packed) {
+        this->transport_->reset_audio_decoder();
+        if (frame_format.codec == AudioCodec::PCM)
+          ESP_LOGD(TAG, "RX wire PCM=%uHz playout=%uHz frame=%ums",
+                   (unsigned) frame_format.sample_rate, (unsigned) rx_format.sample_rate,
+                   (unsigned) frame_format.frame_ms);
+      }
+      previous_format_packed = current_format_packed;
+#ifdef USE_ESPHOME_VOIP_STACK_OPUS
+      if (frame_format.codec == AudioCodec::OPUS) {
+        frame_bytes = this->transport_->decode_audio_payload(
+            network_buffer, network_bytes, frame_format,
+            this->rx_audio_chunk_, this->rx_audio_chunk_alloc_bytes_);
+        if (frame_bytes != rx_format.nominal_frame_bytes()) continue;
+        playout = this->rx_audio_chunk_;
+      }
+#endif
+      if (frame_format.codec == AudioCodec::PCM && !(frame_format == decoded_pcm_format(rx_format))) {
+        frame_bytes = this->transport_->convert_received_pcm(
+            frame_format, network_buffer, network_bytes,
+            this->rx_audio_chunk_, this->rx_audio_chunk_alloc_bytes_);
+        playout = this->rx_audio_chunk_;
+      }
+      if (frame_bytes == 0) continue;
+      this->play_rx_frame_(playout, frame_bytes, SilenceReason::NONE, frame_ticks, revision);
+    } else {
+      // Initial prebuffering must stay quiet, but BUFFERING is also returned
+      // after an established stream drains completely. In that second case we
+      // still have to clock silence into the sink or I2S can stall/pop until
+      // enough RTP packets arrive to satisfy the prebuffer again.
+      if (read_result == RtpJitterBuffer::ReadResult::BUFFERING &&
+          !this->first_audio_received_.load(std::memory_order_acquire)) {
+        ulTaskNotifyTake(pdTRUE, frame_ticks);
+        continue;
+      }
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+      if (read_result == RtpJitterBuffer::ReadResult::MISSING) {
+        this->audio_debug_rx_missing_frames_.fetch_add(1, std::memory_order_relaxed);
+      }
+#endif
+      // RTP notifications must not shorten the missing frame itself. Wait to
+      // the one-frame deadline while still consuming wakeups; this preserves
+      // playout cadence without adding a second speaker wait or task delay.
+      const TickType_t wait_started = xTaskGetTickCount();
+      TickType_t remaining = frame_ticks;
+      while (remaining > 0) {
+        ulTaskNotifyTake(pdTRUE, remaining);
+        if (!this->audio_devices_active_.load(std::memory_order_acquire) ||
+            this->call_state_.load(std::memory_order_acquire) != CallState::IN_CALL ||
+            this->rx_audio_revision_.load(std::memory_order_acquire) != revision) {
+          break;
+        }
+        const TickType_t elapsed = xTaskGetTickCount() - wait_started;
+        if (elapsed >= frame_ticks) break;
+        remaining = frame_ticks - elapsed;
+      }
+      if (!this->audio_devices_active_.load(std::memory_order_acquire) ||
+          this->call_state_.load(std::memory_order_acquire) != CallState::IN_CALL ||
+          this->rx_audio_revision_.load(std::memory_order_acquire) != revision) {
+        continue;
+      }
+      const uint32_t now = millis();
+      uint32_t underrun_start = this->rx_underrun_start_ms_.load(std::memory_order_relaxed);
+      if (underrun_start == 0) {
+        underrun_start = read_result == RtpJitterBuffer::ReadResult::MISSING ? now - VoipStack::kRxSilenceAfterMs : now;
+        this->rx_underrun_start_ms_.store(underrun_start, std::memory_order_relaxed);
+      }
+      if (now - underrun_start >= VoipStack::kRxSilenceAfterMs &&
+          this->first_audio_received_.load(std::memory_order_acquire) &&
+          this->audio_devices_active_.load(std::memory_order_acquire) &&
+          this->call_state_.load(std::memory_order_acquire) == CallState::IN_CALL) {
+        // The notification wait above already owns this frame's cadence.
+        // Do not add a second blocking budget in the speaker sink.
+#ifdef USE_ESPHOME_VOIP_STACK_OPUS
+        const AudioFormat previous_format = previous_format_packed != 0
+            ? unpack_audio_format(previous_format_packed) : rx_format;
+        if (read_result == RtpJitterBuffer::ReadResult::MISSING && previous_format.codec == AudioCodec::OPUS) {
+          const size_t concealed = this->transport_->decode_audio_payload(
+              nullptr, 0, previous_format, this->rx_audio_chunk_, this->rx_audio_chunk_alloc_bytes_);
+          if (concealed == rx_format.nominal_frame_bytes()) {
+            this->play_rx_frame_(this->rx_audio_chunk_, concealed, SilenceReason::NONE, 0, revision);
+            continue;
+          }
+        }
+#endif
+        this->play_silence_frame_(SilenceReason::NETWORK_GAP, 0, revision);
+      }
+      continue;
+    }
+  }
+}
+
+void VoipStack::reset_rx_audio_() {
+  this->rx_audio_revision_.fetch_add(1, std::memory_order_acq_rel);
+  if (this->rx_jitter_buffer_ != nullptr) {
+    this->rx_jitter_buffer_->reset();
+  }
+  this->media_rx_queue_depth_.store(0, std::memory_order_relaxed);
+  this->media_rx_queue_drops_.store(0, std::memory_order_relaxed);
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  this->media_tx_queue_drop_bytes_.store(0, std::memory_order_relaxed);
+  this->audio_debug_rx_late_frames_.store(0, std::memory_order_relaxed);
+  this->audio_debug_rx_missing_frames_.store(0, std::memory_order_relaxed);
+  this->audio_debug_rx_duplicate_frames_.store(0, std::memory_order_relaxed);
+  this->audio_debug_rx_silence_frames_.store(0, std::memory_order_relaxed);
+  this->audio_debug_speaker_short_writes_.store(0, std::memory_order_relaxed);
+#endif
+  this->rx_underrun_start_ms_.store(0, std::memory_order_relaxed);
+}
+#endif  // USE_ESPHOME_VOIP_STACK_SPEAKER
+
+}  // namespace voip_stack
+}  // namespace esphome
+
+#endif  // USE_ESP32

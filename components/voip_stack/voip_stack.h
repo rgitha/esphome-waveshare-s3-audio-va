@@ -1,0 +1,1091 @@
+#pragma once
+
+#ifdef USE_ESP32
+
+#include "audio_core_audio_utils.h"
+#include "audio_core_ring_buffer_caps.h"
+#include "esphome/core/automation.h"
+#include "esphome/core/component.h"
+#include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
+#include "esphome/core/preferences.h"
+
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+#include "esphome/components/microphone/microphone.h"
+#include "esphome/components/microphone/microphone_source.h"
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+#include "esphome/components/speaker/speaker.h"
+#endif
+
+#ifdef USE_BUTTON
+#include "esphome/components/button/button.h"
+#endif
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
+#ifdef USE_SWITCH
+#include "esphome/components/switch/switch.h"
+#endif
+#ifdef USE_TEXT
+#include "esphome/components/text/text.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
+
+#include "phonebook.h"
+#include "rtp_jitter_buffer.h"
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+#include "video.h"
+#endif
+#if defined(USE_ESPHOME_VOIP_STACK_VIDEO_JPEG) && \
+    defined(USE_ESPHOME_VOIP_STACK_VIDEO_CAMERA)
+#include "camera_video_source.h"
+#endif
+#include "sip_types.h"
+#include "transport.h"
+#include "voip_fsm.h"
+
+#include <esp_event.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <algorithm>
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+namespace esphome {
+namespace voip_stack {
+
+// SIP signaling transport. Media is always RTP/UDP.
+enum class TransportType : uint8_t {
+  TCP,
+  UDP,
+};
+
+// Connection state, derived from the SIP transport and call state.
+enum class ConnectionState : uint8_t {
+  DISCONNECTED,
+  CONNECTED,
+  IN_CALL,
+};
+
+/// SIP phone exposed through the historical `voip_stack` component name.
+///
+/// The phone speaks SIP signaling, SDP offer/answer and RTP PCM media.
+/// Proprietary intercom transports are not selected by this class anymore.
+///
+/// The recv task is owned by the transport. TX is drained by a network task
+/// when a microphone is configured; RX is played by a small playout task when
+/// a speaker is configured.
+/// See README.md.
+class VoipStack : public Component {
+ public:
+  // FreeRTOS task stack sizes in bytes. Kept at class level so xTaskCreate
+  // sites stay free of magic numbers. The transport task declares its own
+  // stack size inside the transport class.
+  static constexpr uint32_t kDefaultTxTaskStackBytes = 12288;
+  static constexpr uint32_t kDefaultRxTaskStackBytes = 12288;
+  static constexpr size_t kRxQueuedFrames = 16;
+  static constexpr uint32_t kRxPrebufferFrames = 4;
+  static constexpr uint32_t kRxSilenceAfterMs = 60;
+
+  enum SchedulerId : uint32_t {
+    SCHED_PUBLISH_INITIAL_STATE = 3,
+    SCHED_SAVE_SETTINGS = 4,
+  };
+
+  void setup() override;
+  void loop() override;
+  void dump_config() override;
+  void dump_diagnostics();
+  // AFTER_CONNECTION: bind sockets and publish initial state only after
+  // the HA API is up (AFTER_WIFI would race the API connection).
+  float get_setup_priority() const override { return setup_priority::AFTER_CONNECTION; }
+
+  // Call from YAML api: on_client_connected: to publish restored entity states
+  // to HA
+  void publish_entity_states();
+
+  // Configuration
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  void set_microphone(microphone::Microphone *mic) { this->microphone_ = mic; }
+  void set_microphone_source(microphone::MicrophoneSource *source) { this->microphone_source_ = source; }
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+  void set_speaker(speaker::Speaker *spk) { this->speaker_ = spk; }
+#endif
+
+  void set_dc_offset_removal(bool enabled) { this->dc_offset_removal_ = enabled; }
+  void set_task_stacks_in_psram(bool enabled) { this->task_stacks_in_psram_ = enabled; }
+  void set_audio_task_stacks_in_psram(bool enabled) {
+    this->audio_task_stacks_in_psram_ = enabled;
+  }
+  void set_tx_task_stack_size(uint32_t bytes) { this->tx_task_stack_bytes_ = bytes; }
+  void set_rx_task_stack_size(uint32_t bytes) { this->rx_task_stack_bytes_ = bytes; }
+  void set_buffers_in_psram(bool enabled) { this->buffers_in_psram_ = enabled; }
+  void set_device_name(const std::string &name) { this->device_name_ = name; }
+  void set_extension(const std::string &extension);
+  const std::string &get_extension() const { return this->extension_; }
+  void set_conference_groups(const std::string &groups);
+  const std::string &get_conference_groups() const { return this->conference_groups_; }
+  void set_conference_ring(bool enabled);
+  bool get_conference_ring() const { return this->conference_ring_; }
+  void set_ring_groups(const std::string &groups);
+  const std::string &get_ring_groups() const { return this->ring_groups_; }
+  // Stable routing key (yaml `name:` slug, e.g. "spotpear-ball-v2").
+  // Matches the slug HA uses for the esphome.{slug}_start_call action.
+  void set_device_route_id(const std::string &id) { this->device_route_id_ = id; }
+  // CALLING / RINGING timeouts (0 disables). They send CANCEL or a SIP
+  // timeout final response and tear down locally.
+  void set_calling_timeout(uint32_t ms) { this->calling_timeout_ms_ = ms; }
+  void set_ringing_timeout(uint32_t ms) { this->ringing_timeout_ms_ = ms; }
+  template<typename F> void add_on_state_callback(F &&callback) {
+    this->state_callback_.add(std::forward<F>(callback));
+  }
+
+  // Transport configuration (set by codegen from YAML before setup()).
+  void set_protocol(TransportType type) {
+    this->protocol_ = type;
+    if (this->transport_ != nullptr) {
+      this->transport_->set_sip_signaling_transport(type == TransportType::TCP);
+    }
+  }
+  void set_udp_max_payload(size_t bytes) { this->udp_max_payload_ = bytes; }
+  void set_sip_port(uint16_t port) { this->sip_port_ = port; }
+  void set_rtp_port(uint16_t port) { this->rtp_port_ = port; }
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  void set_video_codec(VideoCodec codec) { this->video_codec_ = codec; }
+  void set_video_source(EncodedVideoSource *source) { this->video_source_ = source; }
+  void set_video_sink(EncodedVideoSink *sink) { this->video_sink_ = sink; }
+#if defined(USE_ESPHOME_VOIP_STACK_VIDEO_JPEG) && \
+    defined(USE_ESPHOME_VOIP_STACK_VIDEO_CAMERA)
+  void set_video_camera(camera::Camera *camera, uint16_t width,
+                        uint16_t height, uint8_t max_fps) {
+    this->video_camera_source_.set_camera(camera);
+    this->video_camera_source_.set_dimensions(width, height);
+    this->video_camera_source_.set_max_fps(max_fps);
+    this->video_source_ = &this->video_camera_source_;
+  }
+#endif
+  void set_video_rtp_port(uint16_t port) { this->video_rtp_port_ = port; }
+  void set_video_offer_payload_type(uint8_t payload_type) {
+    this->video_offer_payload_type_ = payload_type;
+  }
+  void set_video_max_rtp_payload(size_t bytes) {
+    this->video_max_rtp_payload_ = bytes;
+  }
+#endif
+  std::string get_endpoint() const { return this->build_endpoint_string_(); }
+  const char *get_audio_capability() const { return this->audio_capability_(); }
+
+  // Direct SIP URIs are dialed peer-to-peer. Logical names without host/port
+  // are routed through HA as a SIP B2BUA bridge.
+  void set_use_ha_as_first_contact(bool enabled) { this->use_ha_as_first_contact_ = enabled; }
+  void set_audio_debug(bool enabled) { this->audio_debug_ = enabled; }
+  void set_tx_audio_format(uint32_t sample_rate, uint8_t pcm_format, uint8_t channels, uint16_t frame_ms,
+                           uint8_t codec = 0) {
+    this->tx_audio_format_ = AudioFormat{sample_rate, static_cast<PcmFormat>(pcm_format), channels, frame_ms,
+                                        static_cast<AudioCodec>(codec)};
+    this->tx_audio_formats_.formats[0] = this->tx_audio_format_;
+    this->tx_audio_formats_.count = 1;
+    this->set_current_tx_audio_format_(this->tx_audio_format_);
+  }
+  void set_rx_audio_format(uint32_t sample_rate, uint8_t pcm_format, uint8_t channels, uint16_t frame_ms,
+                           uint8_t codec = 0) {
+    this->rx_audio_format_ = AudioFormat{sample_rate, static_cast<PcmFormat>(pcm_format), channels, frame_ms,
+                                        static_cast<AudioCodec>(codec)};
+    this->rx_audio_formats_.formats[0] = this->rx_audio_format_;
+    this->rx_audio_formats_.count = 1;
+    this->set_current_rx_audio_format_(this->rx_audio_format_);
+  }
+  void add_supported_tx_audio_format(uint32_t sample_rate, uint8_t pcm_format, uint8_t channels, uint16_t frame_ms,
+                                     uint8_t codec = 0) {
+    this->append_audio_format_(&this->tx_audio_formats_,
+                               AudioFormat{sample_rate, static_cast<PcmFormat>(pcm_format), channels, frame_ms,
+                                           static_cast<AudioCodec>(codec)});
+  }
+  void add_supported_rx_audio_format(uint32_t sample_rate, uint8_t pcm_format, uint8_t channels, uint16_t frame_ms,
+                                     uint8_t codec = 0) {
+    this->append_audio_format_(&this->rx_audio_formats_,
+                               AudioFormat{sample_rate, static_cast<PcmFormat>(pcm_format), channels, frame_ms,
+                                           static_cast<AudioCodec>(codec)});
+  }
+  /// Update the selected SIP peer endpoint at runtime. `port` is SIP signaling;
+  /// `rtp_port` is the peer RTP media port.
+  void set_remote_endpoint(const std::string &ip, uint16_t port, uint16_t rtp_port = 0);
+  void set_remote_sip_transport_tcp(bool tcp);
+  const char *configured_sip_transport_name() const { return this->protocol_ == TransportType::TCP ? "tcp" : "udp"; }
+
+  // Runtime control
+  void start();
+  void stop();
+  bool is_active() const {
+    CallState cs = this->call_state_.load(std::memory_order_acquire);
+    return cs == CallState::IN_CALL || cs == CallState::CALLING ||
+           cs == CallState::REMOTE_RINGING || cs == CallState::RINGING ||
+           cs == CallState::CONNECTING;
+  }
+  bool is_connected() const {
+    return this->transport_ != nullptr && this->transport_->is_connected();
+  }
+
+  // Volume control
+  void set_volume(float volume);
+  float get_volume() const { return this->volume_.load(std::memory_order_relaxed); }
+
+  // Auto-answer control (for incoming calls)
+  void set_auto_answer(bool enabled);
+  bool is_auto_answer() const { return this->auto_answer_; }
+  void set_do_not_disturb(bool enabled);
+  bool is_do_not_disturb() const { return this->do_not_disturb_; }
+
+  // Manual answer for incoming call (when auto_answer is OFF)
+  void answer_call();
+  void decline_call(const std::string &reason = "");
+  bool is_ringing() const { return this->call_state_.load(std::memory_order_acquire) == CallState::RINGING; }
+  bool is_calling() const {
+    const CallState state = this->call_state_.load(std::memory_order_acquire);
+    return state == CallState::CALLING || state == CallState::REMOTE_RINGING;
+  }
+  bool is_idle() const { return this->call_state_.load(std::memory_order_acquire) == CallState::IDLE; }
+  bool is_in_call() const { return this->call_state_.load(std::memory_order_acquire) == CallState::IN_CALL; }
+  bool is_video_active() const {
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+    return this->transport_ != nullptr &&
+           this->transport_->snapshot().video_running;
+#else
+    return false;
+#endif
+  }
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  bool set_video_send(bool enabled);
+  bool get_video_send() const {
+    return this->transport_ != nullptr &&
+           this->transport_->snapshot().video_send_requested;
+  }
+  bool is_video_send_change_pending() const {
+    return this->transport_ != nullptr &&
+           this->transport_->snapshot().video_send_change_pending;
+  }
+#endif
+  // True when the selected contact name matches the configured HA peer.
+  // Empty ha_peer_name_ disables the check (treated as "no HA configured").
+  bool is_ha_destination() const {
+    return !this->ha_peer_name_.empty() &&
+           this->phonebook_.current_name() == this->ha_peer_name_;
+  }
+  void set_ha_peer_name(const std::string &name) { this->ha_peer_name_ = name; }
+
+  // Smart call toggle: ringing → answer, active → hangup, idle → start
+  void call_toggle();
+
+  // Mic gain control (dB scale: -20 to +20)
+  void set_mic_gain_db(float db);
+  float get_mic_gain() const { return this->mic_gain_.load(std::memory_order_relaxed); }
+
+  // ConnectionState is derived: DISCONNECTED if no transport / peer,
+  // IN_CALL when audio is flowing, CONNECTED otherwise.
+  ConnectionState get_state() const {
+    if (this->transport_ == nullptr || !this->transport_->is_connected())
+      return ConnectionState::DISCONNECTED;
+    return this->call_state_.load(std::memory_order_acquire) == CallState::IN_CALL
+               ? ConnectionState::IN_CALL
+               : ConnectionState::CONNECTED;
+  }
+  const char *get_state_str() const;
+  const char *get_media_route_str() const;
+  bool set_media_route(const std::string &call_id, const std::string &route);
+
+#ifdef USE_TEXT_SENSOR
+  // Optional text-sensor platform registration.
+  void set_state_sensor(text_sensor::TextSensor *sensor) { this->state_sensor_ = sensor; }
+  void set_media_route_sensor(text_sensor::TextSensor *sensor) { this->media_route_sensor_ = sensor; }
+  void set_destination_sensor(text_sensor::TextSensor *sensor) { this->destination_sensor_ = sensor; }
+  void set_caller_sensor(text_sensor::TextSensor *sensor) { this->caller_sensor_ = sensor; }
+  void set_contacts_sensor(text_sensor::TextSensor *sensor) { this->contacts_sensor_ = sensor; }
+  void set_transport_sensor(text_sensor::TextSensor *sensor) { this->transport_sensor_ = sensor; }
+  void set_endpoint_sensor(text_sensor::TextSensor *sensor) { this->endpoint_sensor_ = sensor; }
+  void set_last_reason_sensor(text_sensor::TextSensor *sensor) { this->last_reason_sensor_ = sensor; }
+  void set_sip_snapshot_sensor(text_sensor::TextSensor *sensor) { this->sip_snapshot_sensor_ = sensor; }
+  // Phonebook source from HA: shipped YAMLs wire a homeassistant text_sensor
+  // through ha_phonebook_text_sensor_id. Current firmware consumes the unified
+  // SIP roster sensor.voip_phonebook and normalizes it locally.
+  void set_ha_phonebook_sensor(text_sensor::TextSensor *sensor) { this->ha_phonebook_sensor_ = sensor; }
+#endif
+#ifdef USE_TEXT
+  void set_ring_groups_text(text::Text *entity) { this->ring_groups_text_ = entity; }
+  void set_conference_groups_text(text::Text *entity) { this->conference_groups_text_ = entity; }
+  void set_extension_text(text::Text *entity) { this->extension_text_ = entity; }
+#endif
+  // Prune threshold (1..10). 0 disables pruning entirely.
+  void set_prune_threshold(uint8_t t) { this->prune_threshold_ = t; }
+
+#ifdef USE_SWITCH
+  // Optional switch-platform registration.
+  void register_auto_answer_switch(switch_::Switch *sw) { this->auto_answer_switch_ = sw; }
+  void register_dnd_switch(switch_::Switch *sw) { this->dnd_switch_ = sw; }
+  void register_conference_ring_switch(switch_::Switch *sw) { this->conference_ring_switch_ = sw; }
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  void register_video_send_switch(switch_::Switch *sw) {
+    this->video_send_switch_ = sw;
+  }
+#endif
+#endif
+#ifdef USE_NUMBER
+  // Optional number-platform registration.
+  void register_volume_number(number::Number *num) { this->volume_number_ = num; }
+  void register_mic_gain_number(number::Number *num) { this->mic_gain_number_ = num; }
+#endif
+  // SIP dial-plan contact management. Public YAML should prefer the
+  // structured add_contact action. add_contact(std::string) remains the compact
+  // internal transport-row path used by HA roster sync and generated helpers.
+  // add_contact and set_contacts run the same idempotent merge: same shape
+  // = no-op, missing endpoint upgraded in place, mismatched endpoint
+  // replaced. Slot order is stable; only flush_contacts() trims.
+  void add_contact(const std::string &entry);
+  void remove_contact(const std::string &name);
+  void set_contacts(const std::string &contacts_csv);  // batch wrapper, same
+                                                       // merge rules per entry
+  void flush_contacts();
+  // Open a phonebook update cycle: commit any previously-open cycle (counter
+  // advance + prune), then read the HA sensor (if configured + non-empty).
+  // on_phonebook_update fires only after a real phonebook mutation.
+  // The cycle remains open until the next update_contacts() call or
+  // CYCLE_TIMEOUT_MS elapses (loop() safety net).
+  void update_contacts();
+  bool set_contact(const std::string &name);
+  void call(const std::string &target);
+  void call_via_ha(const std::string &target, const std::string &call_id);
+  void hangup_call_if_id(const std::string &call_id);
+  void next_contact();
+  void prev_contact();
+  const std::string &get_current_destination() const;
+  const std::string &get_current_destination_route() const;
+  // Endpoint of the selected SIP contact. Empty/zero makes start() fail with
+  // transport_unreachable; there is no implicit default peer.
+  const std::string &get_current_contact_ip() const;
+  uint16_t get_current_contact_port() const;
+  uint16_t get_current_contact_rtp_port() const;
+  bool get_current_contact_sip_transport_tcp() const;
+  bool get_current_contact_directional_audio_v1() const;
+  std::string get_caller() const { return this->current_caller_name_; }
+  size_t get_contact_count() const { return this->phonebook_.size(); }
+  std::string get_contacts_csv() const;
+
+  // Call state triggers (exposed to YAML)
+  Trigger<std::string> *get_ringing_trigger() { return &this->ringing_trigger_; }
+  Trigger<std::string> *get_in_call_trigger() { return &this->in_call_trigger_; }
+  Trigger<> *get_idle_trigger() { return &this->idle_trigger_; }
+  Trigger<> *get_video_start_trigger() { return &this->video_start_trigger_; }
+  Trigger<> *get_video_end_trigger() { return &this->video_end_trigger_; }
+  Trigger<std::string> *get_calling_trigger() { return &this->calling_trigger_; }
+  Trigger<std::string> *get_dest_ringing_trigger() { return &this->dest_ringing_trigger_; }
+  Trigger<std::string, std::string, std::string, std::string> *get_incoming_call_trigger() {
+    return &this->incoming_call_trigger_;
+  }
+  Trigger<std::string, std::string, std::string, std::string> *get_outgoing_call_trigger() {
+    return &this->outgoing_call_trigger_;
+  }
+  Trigger<std::string, std::string, std::string, std::string> *get_bridge_request_trigger() {
+    return &this->bridge_request_trigger_;
+  }
+  Trigger<std::string, std::string> *get_hangup_trigger() { return &this->hangup_trigger_; }
+  Trigger<std::string, std::string> *get_call_failed_trigger() { return &this->call_failed_trigger_; }
+  Trigger<std::string> *get_destination_changed_trigger() { return &this->destination_changed_trigger_; }
+  // Fires after every real phonebook mutation: HA roster push, manual
+  // add/remove/set/flush, or stale-contact pruning.
+  Trigger<std::string> *get_phonebook_update_trigger() { return &this->phonebook_update_trigger_; }
+
+  // Call state getter
+  CallState get_call_state() const { return this->call_state_.load(std::memory_order_acquire); }
+  const char *get_call_state_str() const { return call_state_to_str(this->call_state_.load(std::memory_order_acquire)); }
+
+ protected:
+  // Phonebook cycle helpers (see voip_settings.cpp).
+  void track_csv_(const std::string &csv);  // populate seen_in_cycle_ with CSV names
+  void commit_cycle_();                      // advance counters + prune via Phonebook::commit_cycle
+  std::string normalize_phonebook_for_transport_(const std::string &contacts_csv);
+  bool apply_roster_json_contacts_(const std::string &roster_json);
+  bool maybe_auto_select_ha_first_();
+  void publish_phonebook_changed_();
+
+  bool has_microphone_() const {
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+    return this->microphone_ != nullptr || this->microphone_source_ != nullptr;
+#else
+    return false;
+#endif
+  }
+  bool has_speaker_() const {
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+    return this->speaker_ != nullptr;
+#else
+    return false;
+#endif
+  }
+  const char *audio_capability_() const {
+    const bool mic = this->has_microphone_();
+    const bool spk = this->has_speaker_();
+    if (mic && spk) return "full_duplex";
+    if (mic) return "mic_only";
+    // ESPHome validation guarantees at least one audio direction, therefore
+    // the only remaining supported role is speaker-only.
+    return "speaker_only";
+  }
+
+  uint32_t last_diagnostics_ms_{0};
+  struct DiagnosticDump {
+    SipTransportSnapshot transport;
+    AudioFormat tx, rx;
+    uint32_t requested_ms{0}, call_hash{0};
+    uint32_t tx_depth{0}, tx_drops{0}, rx_depth{0}, rx_drops{0};
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+    RtpJitterBuffer::Counters jitter{};
+#endif
+    CallState state{CallState::IDLE};
+    uint8_t step{0};
+    bool has_transport{false}, has_jitter{false}, changed{false}, audio_active{false};
+    char last_reason[48]{};
+    const char *route{""};
+  };
+  std::unique_ptr<DiagnosticDump> diagnostic_dump_;
+  void emit_diagnostic_section_();
+
+  // setup() phases. Kept separate so setup() reads as a transaction and the
+  // failure cleanup stays in one place.
+  void cleanup_partial_setup_();
+  bool allocate_setup_buffers_();
+  bool setup_audio_helpers_();
+  bool setup_transport_();
+  bool start_runtime_tasks_();
+  void append_audio_format_(AudioFormatList *list, const AudioFormat &format);
+  void publish_initial_state_later_();
+  void fail_setup_();
+  void handle_call_timeouts_(uint32_t now_ms, uint32_t calling_timeout_ms);
+
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  // TX task: mic capture + send (Core 0). Created only when a microphone is
+  // configured; recv/control live in the transport task.
+  static void tx_task(void *param);
+  void tx_task_();
+
+  bool is_tx_stream_ready_() const;
+  void send_chunk_(const uint8_t *data, size_t length);
+  void process_tx_chunk_(const uint8_t *audio_chunk);
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  void debug_log_pcm_level_(const char *label, const uint8_t *pcm, size_t bytes,
+                            const AudioFormat &format,
+                            uint32_t &last_log_ms, uint32_t &frame_count);
+#endif
+
+  // Transport callbacks (registered in setup()).
+  static void transport_audio_callback_(void *ctx, const TransportAudioFrame &frame);
+  static void transport_sip_signal_callback_(void *ctx, SipSignal signal);
+  static void transport_connection_callback_(void *ctx, bool connected);
+  static bool transport_accept_callback_(void *ctx);
+  static bool transport_dialog_active_callback_(void *ctx);
+  static void transport_media_quiesced_callback_(void *ctx);
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  static void transport_video_send_state_callback_(void *ctx, bool enabled,
+                                                   bool pending);
+  static void transport_video_active_state_callback_(void *ctx, bool active);
+  void on_video_active_state_(bool active);
+#endif
+  void on_audio_received_(const TransportAudioFrame &frame);
+  void on_sip_signal_received_(const SipSignal &signal);
+  void complete_incoming_answer_(bool send_answer);
+  bool ignore_if_idle_or_stale_(const char *message_name, const std::string &call_id) const;
+  void on_connection_change_(bool connected);
+  bool can_accept_session_() const;
+
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  void on_microphone_data_(const uint8_t *data, size_t len);
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+  static void rx_task(void *param);
+  void rx_task_();
+  void enqueue_rx_frame_(const TransportAudioFrame &frame);
+  enum class SilenceReason : uint8_t {
+    NONE,
+    NETWORK_GAP,
+    MUTED_SINK,
+  };
+  void play_rx_frame_(const uint8_t *pcm, size_t bytes, SilenceReason silence_reason, TickType_t ticks_to_wait,
+                      uint32_t revision);
+  void play_silence_frame_(SilenceReason reason, TickType_t ticks_to_wait, uint32_t revision);
+  void reset_rx_audio_();
+#endif
+
+  void set_audio_devices_active_(bool on);
+  void set_in_call_(bool on);
+  void start_speaker_for_current_rx_();
+  void reset_peer_audio_watchdog_(bool seed_from_transport);
+  void notify_audio_tasks_();
+
+  void publish_state_();
+  void publish_media_route_();
+  void publish_last_reason_(const std::string &reason);
+  void publish_destination_();
+  void publish_caller_(const std::string &caller_name);
+  void publish_contacts_();
+  void publish_transport_();
+  void publish_endpoint_();
+  void publish_sip_snapshot_();
+  void clear_terminal_call_snapshot_();
+  void request_endpoint_publish_();
+  static void ip_event_handler_(void *arg, esp_event_base_t event_base,
+                                int32_t event_id, void *event_data);
+  std::string local_ip_string_() const;
+  std::string build_endpoint_string_() const;
+  std::string build_sip_snapshot_string_() const;
+  static std::string audio_format_token_(const AudioFormat &fmt);
+  static std::string audio_rtp_format_token_(const AudioFormat &fmt);
+
+  void set_call_state_(CallState new_state);
+  void request_call_termination_(const TerminationIntent &intent);
+  void end_call_(CallEndReason reason, const std::string &detail = "");
+  void finish_call_termination_();
+  // An unanswered INVITE has no provisional response and must not be
+  // cancelled. End it as a local transaction timeout and release the dialog.
+  void fire_unanswered_invite_timeout_();
+  // Shared teardown for calling/ringing timeouts: send SIP timeout,
+  // cache it as terminal, end locally.
+  void fire_timeout_decline_();
+
+  bool send_sip_ringing_(const std::string &call_id);
+  bool send_sip_bye_(const std::string &call_id);
+  bool send_sip_cancel_(const std::string &call_id);
+  bool send_sip_final_response_(const std::string &call_id, const std::string &reason);
+  bool send_sip_answer_(const std::string &call_id);
+  bool send_sip_invite_(const std::string &call_id,
+                       const std::string &caller_route, const std::string &caller_name,
+                       const std::string &dest_route, const std::string &dest_name);
+
+  // Components
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  microphone::Microphone *microphone_{nullptr};
+  microphone::MicrophoneSource *microphone_source_{nullptr};
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+  speaker::Speaker *speaker_{nullptr};
+#endif
+
+  // Call state is the public FSM source of truth. is_active() is true for
+  // ringing/calling too; audio_devices_active_ only gates mic/speaker hardware
+  // and is intentionally false while a call is merely ringing.
+  std::atomic<bool> audio_devices_active_{false};
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  std::atomic<bool> microphone_requested_{false};
+#endif
+#if defined(USE_WIFI) && defined(USE_WIFI_RUNTIME_ROAMING_SUPPRESSION)
+  bool wifi_roaming_suppressed_{false};
+#endif
+  std::atomic<CallState> call_state_{CallState::IDLE};  // FSM source of truth
+  // An accepted incoming identity owns a transaction before UI/media startup.
+  // Only the application signal consumer reads or writes this setup phase.
+  bool incoming_setup_pending_{false};
+  bool incoming_media_answer_pending_{false};
+  bool incoming_answer_accepted_{false};
+
+  // Transport configuration (set from YAML before setup()). Defaults:
+  TransportType protocol_{TransportType::UDP};
+  size_t udp_max_payload_{UDP_SAFE_AUDIO_PAYLOAD_BYTES};
+  uint16_t sip_port_{5060};
+  uint16_t rtp_port_{40000};
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+#if defined(USE_ESPHOME_VOIP_STACK_VIDEO_JPEG) && \
+    defined(USE_ESPHOME_VOIP_STACK_VIDEO_CAMERA)
+  CameraJpegVideoSource video_camera_source_{};
+#endif
+  EncodedVideoSource *video_source_{nullptr};
+  EncodedVideoSink *video_sink_{nullptr};
+  VideoCodec video_codec_{VideoCodec::JPEG};
+  uint16_t video_rtp_port_{40002};
+  uint8_t video_offer_payload_type_{103};
+  size_t video_max_rtp_payload_{1200};
+#endif
+
+  // Active SIP phone transport (created in setup() based on protocol_).
+  std::unique_ptr<SipPhoneTransport> transport_;
+
+#ifdef USE_TEXT_SENSOR
+  // Optional text-sensor entities.
+  text_sensor::TextSensor *state_sensor_{nullptr};
+  text_sensor::TextSensor *media_route_sensor_{nullptr};
+  text_sensor::TextSensor *destination_sensor_{nullptr};  // full: selected contact
+  text_sensor::TextSensor *caller_sensor_{nullptr};       // full: who is calling
+  text_sensor::TextSensor *contacts_sensor_{nullptr};     // full: contact count (e.g. "3 contacts")
+  text_sensor::TextSensor *transport_sensor_{nullptr};    // SIP signaling transport: "udp" or "tcp"
+  text_sensor::TextSensor *endpoint_sensor_{nullptr};     // HA roster row with SIP route and audio capabilities.
+  text_sensor::TextSensor *last_reason_sensor_{nullptr};  // terminal reason for HA/card mirroring
+  text_sensor::TextSensor *sip_snapshot_sensor_{nullptr};  // diagnostic SipPhoneState JSON
+#endif
+  std::string last_reason_;
+  std::string last_endpoint_;
+  std::string last_sip_snapshot_;
+  uint32_t last_sip_snapshot_refresh_ms_{0};
+  std::atomic<bool> endpoint_publish_requested_{false};
+  std::string last_terminal_call_id_;
+  std::string last_terminal_direction_;
+  std::string last_terminal_caller_name_;
+  std::string last_terminal_dest_name_;
+  AudioFormat last_terminal_tx_audio_format_{DEFAULT_AUDIO_FORMAT};
+  AudioFormat last_terminal_rx_audio_format_{DEFAULT_AUDIO_FORMAT};
+#ifdef USE_SWITCH
+  // Optional switch entities (for state sync after boot).
+  switch_::Switch *auto_answer_switch_{nullptr};
+  switch_::Switch *dnd_switch_{nullptr};
+  switch_::Switch *conference_ring_switch_{nullptr};
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  switch_::Switch *video_send_switch_{nullptr};
+#endif
+#endif
+  bool entity_restore_applied_{false};
+#ifdef USE_NUMBER
+  number::Number *volume_number_{nullptr};
+  number::Number *mic_gain_number_{nullptr};
+#endif
+#ifdef USE_TEXT
+  text::Text *extension_text_{nullptr};
+  text::Text *ring_groups_text_{nullptr};
+  text::Text *conference_groups_text_{nullptr};
+#endif
+  // Contacts management. Empty at boot; fed by the optional HA text_sensor
+  // subscription plus any YAML sources wired on the on_phonebook_update
+  // trigger. Slot order is stable: re-add keeps the slot, only the endpoint may
+  // upgrade or replace. The cycle counter on each ContactEntry advances/resets
+  // in commit_cycle() and prunes once
+  // delete_contact_missing_from.updates_number is hit.
+  Phonebook phonebook_;
+  // Phonebook update cycle state. update_contacts() opens a cycle,
+  // set_contacts() calls within the open cycle add their CSV names to
+  // seen_in_cycle_, and the next update_contacts() (or the loop() timeout
+  // safeguard) commits the cycle.
+#ifdef USE_TEXT_SENSOR
+  text_sensor::TextSensor *ha_phonebook_sensor_{nullptr};
+#endif
+  std::unordered_set<std::string> seen_in_cycle_;
+  uint32_t cycle_started_at_{0};
+  bool cycle_active_{false};
+  uint8_t prune_threshold_{0};  // 0 = pruning disabled (default)
+  static constexpr uint32_t CYCLE_TIMEOUT_MS = 10000;  // safety net for stuck cycles
+  // Empty by default. HA-facing YAML should set this to
+  // hass.config.location_name through voip_stack.set_ha_peer_name for default
+  // dial-plan selection. phonebook entry. Direct P2P usage can leave it empty.
+  std::string ha_peer_name_;
+  bool use_ha_as_first_contact_{false};
+  bool first_contacts_batch_committed_{false};
+  std::string device_name_;  // This device's friendly name (to exclude from contacts)
+  std::string extension_;  // Optional internal dial-plan alias published to HA.
+  std::string conference_groups_;
+  bool conference_ring_{false};
+  std::string ring_groups_;
+  std::string last_published_destination_;
+  // One-shot dialplan target used when call("target") cannot resolve locally
+  // and must route through the HA peer.
+  std::string pending_dialplan_target_;
+  bool ha_media_fallback_pending_{false};
+  bool ha_media_fallback_attempted_{false};
+  // This is a projection of the current call, not another call lifecycle.
+  enum class MediaRoute : uint8_t { UNKNOWN, DIRECT, HA_TRANSCODING };
+  std::atomic<MediaRoute> media_route_{MediaRoute::UNKNOWN};
+  std::string device_route_id_;  // routing key (yaml node name slug)
+
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  // Audio buffers
+  voip_audio_core::RingBufferPtr mic_buffer_;
+
+  // Per-iteration drain buffers, heap-allocated at setup() so the audio
+  // tasks don't carry 4 KB VLAs on top of an 8 KB stack.
+  size_t tx_audio_chunk_bytes_() const {
+    return this->current_tx_audio_frame_bytes_.load(std::memory_order_acquire);
+  }
+  size_t tx_audio_max_chunk_bytes_() const {
+    size_t bytes = this->tx_audio_format_.nominal_frame_bytes();
+    for (uint8_t i = 0; i < this->tx_audio_formats_.count; i++) {
+      bytes = std::max(bytes, this->tx_audio_formats_.formats[i].nominal_frame_bytes());
+    }
+    return bytes;
+  }
+  size_t tx_audio_buffer_bytes_() const;
+  size_t mic_processing_samples_() const { return this->tx_audio_max_chunk_bytes_() / sizeof(int16_t); }
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  uint8_t *tx_audio_chunk_{nullptr};
+  size_t tx_audio_chunk_alloc_bytes_{0};
+  bool read_tx_chunk_(uint8_t *audio_chunk);
+  bool write_mic_buffer_(const uint8_t *data, size_t len);
+
+  // task_stacks_in_psram_: true puts task stacks in PSRAM (saves internal
+  // heap on S3/P4 with heavy AFE/MWW/LVGL load); false keeps them in
+  // internal RAM (the only option on plain ESP32). Honoured by the
+  // transport's own task too.
+  TaskHandle_t tx_task_handle_{nullptr};
+  StaticTask_t tx_task_tcb_{};
+  StackType_t *tx_task_stack_{nullptr};
+#endif
+#ifdef USE_ESPHOME_VOIP_STACK_SPEAKER
+  uint8_t *rx_audio_chunk_{nullptr};
+  uint8_t *rx_network_chunk_{nullptr};
+  uint8_t *rx_jitter_pcm_storage_{nullptr};
+  uint8_t *rx_silence_chunk_{nullptr};
+  size_t rx_audio_chunk_alloc_bytes_{0};
+  size_t rx_jitter_frame_alloc_bytes_{0};
+  std::unique_ptr<RtpJitterBuffer> rx_jitter_buffer_;
+  // A pending speaker write belongs to the receive session that supplied it.
+  std::atomic<uint32_t> rx_audio_revision_{0};
+  TaskHandle_t rx_task_handle_{nullptr};
+  StaticTask_t rx_task_tcb_{};
+  StackType_t *rx_task_stack_{nullptr};
+#endif
+  bool task_stacks_in_psram_{false};
+  bool audio_task_stacks_in_psram_{false};
+  uint32_t tx_task_stack_bytes_{kDefaultTxTaskStackBytes};
+  uint32_t rx_task_stack_bytes_{kDefaultRxTaskStackBytes};
+  // Audio must pre-empt video encode/decode/RTP work. ESP-Hosted's four SDIO
+  // workers run at priority 23 and can stay runnable while bidirectional media
+  // is flowing. On that compile-time-gated path, priority 24 lets the short
+  // mic queue enqueue its complete audio batch first; blocking on the hosted
+  // queue immediately yields back to its priority-23 drain workers. Native
+  // network builds retain the established priority 15.
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO_HOSTED_AUDIO_PACING
+  static constexpr uint8_t kTxTaskPriority = 24;
+#else
+  static constexpr uint8_t kTxTaskPriority = 15;
+#endif
+  static constexpr uint8_t kRxTaskPriority = 15;
+
+  std::atomic<float> volume_{1.0f};
+  bool audio_debug_{false};
+  AudioFormat tx_audio_format_{DEFAULT_AUDIO_FORMAT};
+  AudioFormat rx_audio_format_{DEFAULT_AUDIO_FORMAT};
+  AudioFormatList tx_audio_formats_{};
+  AudioFormatList rx_audio_formats_{};
+  struct CurrentMediaFormats {
+    AudioFormat caller_to_dest{DEFAULT_AUDIO_FORMAT};
+    AudioFormat dest_to_caller{DEFAULT_AUDIO_FORMAT};
+    AudioFormat tx{DEFAULT_AUDIO_FORMAT};
+    AudioFormat rx{DEFAULT_AUDIO_FORMAT};
+  };
+  mutable Mutex media_format_mutex_;
+  CurrentMediaFormats current_media_formats_{};
+  std::atomic<uint32_t> current_tx_audio_format_packed_{pack_audio_format(DEFAULT_AUDIO_FORMAT)};
+  std::atomic<uint32_t> current_rx_audio_format_packed_{pack_audio_format(DEFAULT_AUDIO_FORMAT)};
+  CurrentMediaFormats snapshot_current_media_formats_() const {
+    LockGuard lock(this->media_format_mutex_);
+    return this->current_media_formats_;
+  }
+  AudioFormat get_current_tx_audio_format_() const {
+    return unpack_audio_format(this->current_tx_audio_format_packed_.load(std::memory_order_acquire));
+  }
+  AudioFormat get_current_rx_audio_format_() const {
+    return unpack_audio_format(this->current_rx_audio_format_packed_.load(std::memory_order_acquire));
+  }
+  void set_current_media_formats_(const AudioFormat &caller_to_dest, const AudioFormat &dest_to_caller,
+                                  const AudioFormat &tx, const AudioFormat &rx) {
+    LockGuard lock(this->media_format_mutex_);
+    this->current_media_formats_ = CurrentMediaFormats{caller_to_dest, dest_to_caller, tx, rx};
+    this->current_tx_audio_format_packed_.store(pack_audio_format(tx), std::memory_order_release);
+    this->current_rx_audio_format_packed_.store(pack_audio_format(rx), std::memory_order_release);
+    this->current_tx_audio_frame_bytes_.store(tx.nominal_frame_bytes(), std::memory_order_release);
+  }
+  void set_current_tx_audio_format_(const AudioFormat &format) {
+    LockGuard lock(this->media_format_mutex_);
+    this->current_media_formats_.tx = format;
+    this->current_tx_audio_format_packed_.store(pack_audio_format(format), std::memory_order_release);
+    this->current_tx_audio_frame_bytes_.store(format.nominal_frame_bytes(), std::memory_order_release);
+  }
+  void set_current_rx_audio_format_(const AudioFormat &format) {
+    LockGuard lock(this->media_format_mutex_);
+    this->current_media_formats_.rx = format;
+    this->current_rx_audio_format_packed_.store(pack_audio_format(format), std::memory_order_release);
+  }
+  std::atomic<size_t> current_tx_audio_frame_bytes_{DEFAULT_AUDIO_FORMAT.nominal_frame_bytes()};
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  uint32_t audio_debug_last_tx_log_ms_{0};
+  uint32_t audio_debug_last_rx_log_ms_{0};
+  uint32_t audio_debug_last_mic_log_ms_{0};
+  uint32_t audio_debug_last_mic_callback_ms_{0};
+  uint32_t audio_debug_tx_frames_{0};
+  uint32_t audio_debug_rx_frames_{0};
+  uint32_t audio_debug_mic_callbacks_{0};
+#endif
+  std::atomic<uint32_t> media_tx_queue_drops_{0};
+  std::atomic<uint32_t> media_tx_queue_depth_{0};
+  std::atomic<uint32_t> media_rx_queue_drops_{0};
+  std::atomic<uint32_t> media_rx_queue_depth_{0};
+#ifdef USE_ESPHOME_VOIP_STACK_AUDIO_DEBUG
+  std::atomic<uint32_t> media_tx_queue_drop_bytes_{0};
+  std::atomic<uint32_t> audio_debug_rx_late_frames_{0};
+  std::atomic<uint32_t> audio_debug_rx_missing_frames_{0};
+  std::atomic<uint32_t> audio_debug_rx_duplicate_frames_{0};
+  std::atomic<uint32_t> audio_debug_rx_silence_frames_{0};
+  std::atomic<uint32_t> audio_debug_speaker_short_writes_{0};
+#endif
+  std::atomic<uint32_t> rx_underrun_start_ms_{0};
+
+  // First peer audio frame closes the 200 OK echo loop.
+  std::atomic<bool> first_audio_received_{false};
+  std::atomic<uint32_t> last_peer_audio_ms_{0};
+  std::atomic<uint32_t> media_timeout_rtp_rx_packets_{0};
+
+  bool auto_answer_{true};
+  bool do_not_disturb_{false};
+
+  // SIP call timeouts (0 = disabled). Pending outbound calls send CANCEL.
+  uint32_t calling_timeout_ms_{0};
+  uint32_t ringing_timeout_ms_{0};
+  uint32_t ringing_start_time_{0};
+  uint32_t calling_start_time_{0};
+  static constexpr uint32_t INVITE_NO_RESPONSE_TIMEOUT_MS = 5000;
+  static constexpr uint32_t MEDIA_TIMEOUT_MS = 15000;
+
+  // === SIP call state ===
+  // SIP Call-ID, opaque and echoed by SIP dialogs.
+  // All fields are accessed from main loop AND transport recv task; only
+  // the helpers below (set/snapshot/clear) are allowed to touch them.
+  mutable Mutex call_state_mutex_;
+  std::string current_call_id_;
+  std::string current_caller_route_id_;
+  std::string current_caller_name_;
+  std::string current_dest_route_id_;
+  std::string current_dest_name_;
+  // Original user-selected target. Connected-identity UPDATE may refine the
+  // active peer name, but must not rewrite the dialed destination reported by
+  // the terminal snapshot.
+  std::string current_dialed_dest_name_;
+  // Last terminal SIP final response: replayed briefly when an INVITE with
+  // the same Call-ID arrives again. The cache is time-limited so a later real
+  // call between the same two devices cannot inherit the previous reason.
+  static constexpr uint32_t TERMINAL_RESPONSE_REPLAY_MS = 1500;
+  std::string last_terminal_response_call_id_;
+  std::string last_terminal_response_reason_;
+  uint32_t last_terminal_response_ms_{0};
+
+  struct CallSnapshot {
+    std::string call_id;
+    std::string caller_route;
+    std::string caller_name;
+    std::string dest_route;
+    std::string dest_name;
+    std::string dialed_dest_name;
+  };
+
+  // === Call-identity helpers (mutex-protected) ===
+  void set_call_identity_(const std::string &call_id,
+                          const std::string &caller_route, const std::string &caller_name,
+                          const std::string &dest_route, const std::string &dest_name);
+  void clear_call_identity_();
+  bool can_start_call_() const;
+  void start_with_id_(const std::string &call_id);
+  void call_(const std::string &target, const std::string &call_id);
+  void start_call_attempt_(bool via_ha, const std::string &requested_call_id = {});
+  CallSnapshot snapshot_call_identity_() const;
+  std::string get_current_call_id_() const;
+  void set_terminal_response_(const std::string &call_id, const std::string &reason);
+  void clear_terminal_response_();
+  void snapshot_terminal_response_(std::string *call_id, std::string *reason, uint32_t *age_ms) const;
+  bool recent_terminal_call_(const std::string &call_id, std::string *reason = nullptr) const;
+  bool ensure_mic_processing_buffer_();
+
+  std::atomic<float> mic_gain_{1.0f};
+  float mic_gain_db_{0.0f};  // UI-friendly dB value (persisted)
+
+  // === Settings persistence (local flash) ===
+  static constexpr uint8_t SETTINGS_VERSION = 1;
+
+  struct StoredSettings {
+    uint8_t version{SETTINGS_VERSION};
+    uint8_t volume_pct{100};
+    int8_t mic_gain_db{0};
+    uint8_t reserved{0};
+  };
+
+  ESPPreferenceObject settings_pref_{};
+  bool suppress_save_{false};
+  bool save_scheduled_{false};
+
+  void load_settings_();
+  void schedule_save_settings_();
+  void save_settings_();
+
+  static constexpr uint8_t ROUTING_SETTINGS_VERSION = 1;
+  static constexpr size_t MAX_EXTENSION_BYTES = 32;
+  static constexpr size_t MAX_GROUP_LIST_BYTES = 240;
+
+  struct StoredRoutingSettings {
+    uint8_t version{ROUTING_SETTINGS_VERSION};
+    char extension[MAX_EXTENSION_BYTES + 1]{};
+    char ring_groups[MAX_GROUP_LIST_BYTES + 1]{};
+    char conference_groups[MAX_GROUP_LIST_BYTES + 1]{};
+  };
+
+  ESPPreferenceObject routing_settings_pref_{};
+  bool routing_settings_loaded_{false};
+  bool routing_save_scheduled_{false};
+
+  void load_routing_settings_();
+  void schedule_save_routing_settings_();
+  void save_routing_settings_();
+
+  bool dc_offset_removal_{false};       // for mics with DC bias (SPH0645)
+  bool buffers_in_psram_{false};
+#ifdef USE_ESPHOME_VOIP_STACK_MIC
+  DcBlockerState dc_blockers_[2];
+  uint8_t dc_channel_phase_{0};
+
+  // Pre-allocated to avoid task-stack VLAs.
+  std::atomic<int16_t *> mic_converted_{nullptr};  // 512 samples, lazy for optional mic processing
+#endif
+
+  Trigger<std::string> ringing_trigger_;
+  Trigger<std::string> in_call_trigger_;
+  Trigger<> idle_trigger_;
+  Trigger<> video_start_trigger_;
+  Trigger<> video_end_trigger_;
+  Trigger<std::string> calling_trigger_;
+  Trigger<std::string> dest_ringing_trigger_;
+  Trigger<std::string, std::string, std::string, std::string> incoming_call_trigger_;
+  Trigger<std::string, std::string, std::string, std::string> outgoing_call_trigger_;
+  Trigger<std::string, std::string, std::string, std::string> bridge_request_trigger_;
+  Trigger<std::string, std::string> hangup_trigger_;
+  Trigger<std::string, std::string> call_failed_trigger_;
+  Trigger<std::string> destination_changed_trigger_;
+  Trigger<std::string> phonebook_update_trigger_;
+  CallbackManager<void(CallState)> state_callback_{};
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+  // Bit 0 marks a fresh transport event, bit 1 is the committed send state,
+  // bit 2 means an in-dialog direction transaction is still pending.
+  std::atomic<uint8_t> video_send_state_event_{0};
+  bool video_active_state_{false};
+#endif
+};
+
+#ifdef USE_SWITCH
+class VoipStackSwitch : public switch_::Switch, public Parented<VoipStack> {
+ public:
+  void write_state(bool state) override {
+    if (state) {
+      this->parent_->start();
+    } else {
+      this->parent_->stop();
+    }
+    this->publish_state(state);
+  }
+};
+
+class VoipStackAutoAnswer : public switch_::Switch, public Parented<VoipStack> {
+ public:
+  void write_state(bool state) override {
+    this->parent_->set_auto_answer(state);
+    this->publish_state(state);
+  }
+};
+
+class VoipStackDndSwitch : public switch_::Switch, public Parented<VoipStack> {
+ public:
+  void write_state(bool state) override {
+    this->parent_->set_do_not_disturb(state);
+    this->publish_state(state);
+  }
+};
+
+class VoipStackConferenceRingSwitch : public switch_::Switch, public Parented<VoipStack> {
+ public:
+  void write_state(bool state) override { this->parent_->set_conference_ring(state); }
+};
+
+#ifdef USE_ESPHOME_VOIP_STACK_VIDEO
+class VoipStackVideoSendSwitch : public switch_::Switch,
+                                 public Parented<VoipStack> {
+ public:
+  void write_state(bool state) override {
+    if (!this->parent_->set_video_send(state)) {
+      this->publish_state(this->parent_->get_video_send());
+    }
+  }
+};
+#endif
+#endif
+
+#ifdef USE_NUMBER
+class VoipStackVolume : public number::Number, public Parented<VoipStack> {
+ public:
+  void control(float value) override {
+    if (value != value) value = 0.0f;
+    if (value < 0.0f) value = 0.0f;
+    if (value > 100.0f) value = 100.0f;
+    this->parent_->set_volume(value / 100.0f);
+    this->publish_state(value);
+  }
+};
+
+class VoipStackMicGain : public number::Number, public Parented<VoipStack> {
+ public:
+  void control(float value) override {
+    if (value != value) value = 0.0f;
+    if (value < -20.0f) value = -20.0f;
+    if (value > 20.0f) value = 20.0f;
+    this->parent_->set_mic_gain_db(value);
+    this->publish_state(value);
+  }
+};
+#endif
+
+#ifdef USE_TEXT
+class VoipStackGroupsText : public text::Text, public Parented<VoipStack> {
+ public:
+  void set_kind(uint8_t kind) { this->kind_ = kind; }
+
+ protected:
+  void control(const std::string &value) override {
+    if (this->kind_ == 0) {
+      this->parent_->set_ring_groups(value);
+    } else if (this->kind_ == 1) {
+      this->parent_->set_conference_groups(value);
+    } else {
+      this->parent_->set_extension(value);
+    }
+  }
+
+  uint8_t kind_{0};
+};
+#endif
+
+#ifdef USE_BUTTON
+class VoipCallButton : public button::Button, public Parented<VoipStack> {
+ protected:
+  void press_action() override { this->parent_->call_toggle(); }
+};
+
+class VoipNextContactButton : public button::Button, public Parented<VoipStack> {
+ protected:
+  void press_action() override { this->parent_->next_contact(); }
+};
+
+class VoipPreviousContactButton : public button::Button, public Parented<VoipStack> {
+ protected:
+  void press_action() override { this->parent_->prev_contact(); }
+};
+
+class VoipDeclineButton : public button::Button, public Parented<VoipStack> {
+ protected:
+  void press_action() override { this->parent_->decline_call(); }
+};
+#endif
+
+}  // namespace voip_stack
+}  // namespace esphome
+
+// Action / Condition templates. Included after the namespace closes
+// because actions.h re-opens it and needs the full VoipStack type.
+#include "actions.h"
+
+#endif  // USE_ESP32
