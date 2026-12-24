@@ -1,0 +1,24 @@
+# Test a branch or commit before it is released: the package source and the
+# components come straight from that ref, not from the release branch. Set both
+# ref and repo_ref to the branch or commit. Only ESPHome versions that the
+# copies in components/ are based on are expected to build this way.
+
+substitutions:
+  device_name: esphome-va-test
+  friendly: "Voice Assistant Test"
+  repo_ref: main
+
+packages:
+  va:
+    url: https://github.com/rgitha/esphome-waveshare-s3-audio-va
+    ref: main
+    files: [package/va.yaml]
+    refresh: always
+
+api:
+  encryption:
+    key: !secret api_key_esp32_audio_board
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password

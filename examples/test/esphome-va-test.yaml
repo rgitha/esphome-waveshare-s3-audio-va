@@ -1,0 +1,20 @@
+# Test version: fetches the firmware from the release branch on every compile.
+
+substitutions:
+  device_name: esphome-va-test
+  friendly: "Voice Assistant Test"
+
+packages:
+  va:
+    url: https://github.com/rgitha/esphome-waveshare-s3-audio-va
+    ref: release
+    files: [va_test.yaml]
+    refresh: always
+
+api:
+  encryption:
+    key: !secret api_key_esp32_audio_board
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password

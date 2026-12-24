@@ -4,7 +4,10 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 
 | File | What |
 |---|---|
-| `esphome-va-1.yaml` | The device configuration |
+| `package/va.yaml` | The firmware package: everything but a device's names and secrets |
+| `examples/` | A device's YAML, and test YAMLs that fetch on every compile |
+| `releases.json` | The first supported ESPHome release, the patch sets and the fork sets |
+| `scripts/`, `tests/` | The release workflow's scripts and their unit tests |
 | `sounds/` | Chimes made by `make_chimes.py`, and Voice PE sounds |
 | `models/` | The "Stop", "answer nabu" and "hangup nabu" wake word models |
 | `components/voice_assistant/` | ESPHome's voice_assistant with the wake-word pre-roll and STT stream selection |
@@ -13,17 +16,20 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 | `home-assistant/` | The Home Assistant automation for the intercom |
 | `patches/` | The changes in both copies as patches against ESPHome (`BASE`), and `regen.sh` |
 
-The YAML needs ESPHome 2026.12.0 or later and a `secrets.yaml` with `wifi_ssid`,
+A device's YAML needs ESPHome 2026.12.0 or later and a `secrets.yaml` with `wifi_ssid`,
 `wifi_password` and `api_key_esp32_audio_board` (ignored by git). Tunables are
-at the top of `substitutions`. The patched voice_assistant and micro_wake_word are
-loaded from this repository's `components/` at `repo_ref`, like the sounds and the
-stop model.
+at the top of the package's `substitutions`, and a device's YAML can override them.
+Devices get the package and the patched components from the `release` branch (see
+Releases below); the sounds and the stop model come from this repository at `repo_ref`.
+To compile straight from a branch, use `examples/test/esphome-va-branch.yaml`.
 
 **Patches.** `patches/<component>.patch` holds our changes to each copy against the
 ESPHome version in `patches/BASE`. After changing a copy, run `patches/regen.sh diff`
 and commit the patch with it. To move to a newer ESPHome, `patches/regen.sh apply
 <version>` merges our changes onto that release (three-way; conflicts are left as
 markers and listed); build and test, then set `BASE` to that version and run `diff`.
+The release workflow applies the patches to each ESPHome release it builds for, so
+regen is only needed when a patch no longer applies (the workflow raises an issue).
 A part that upstream has taken over shows up as a conflict or an empty change: drop
 it from the copy. Needs bash and git.
 
@@ -162,15 +168,33 @@ the pilot) and colour blends in linear light; `led_transition_ms` sets the pace.
 Night mode caps the LED brightness only.
 
 **Pinned sources.** All external code and files are pinned to commits or published
-versions: the audio stack fork, adaptive volume and the voip stack fork by commit,
+versions: the audio stack fork, adaptive volume and the voip stack fork by commit
+(the newest fork set in `releases.json`, which `package/va.yaml` must match),
 sounds and the stop, answer nabu and hangup nabu models from this repository at
 `repo_ref`, kenobi from a commit of formatBCE/Respeaker-Lite-ESPHome-integration, the
-other wake word models from a commit of esphome/micro-wake-word-models. The patched
-voice_assistant and micro_wake_word come from `components/` here, also at `repo_ref`.
+other wake word models from a commit of esphome/micro-wake-word-models. ESP-IDF is
+not pinned: each ESPHome release builds with the ESP-IDF version it recommends.
 esp-nn comes from the fork rgitha/esp-nn by commit; micro_wake_word's `__init__.py`
 adds an `overrides` entry to the generated `src/idf_component.yml` so that
-esp-tflite-micro gets the fork too (check it still applies after an ESPHome upgrade).
-After changing a sound or model, push it and set `repo_ref` to that commit.
+esp-tflite-micro gets the fork too. The release workflow checks this on every build.
+
+**Releases.** A device's YAML ([examples/esphome-va.yaml](../examples/esphome-va.yaml))
+holds only its names, secrets and a package line that points at `va.yaml` on the
+`release` branch. The release workflow ([sync.yml](../.github/workflows/sync.yml))
+builds that branch from the latest `v*` tag, daily and on every new tag. For each
+ESPHome release range (a section) it takes voice_assistant and micro_wake_word from
+that ESPHome release with `patches/` applied, and the forks from that range's fork set
+in `releases.json`. Files that differ between sections are combined: C and C++ files
+get one block per section behind `ESPHOME_VERSION_CODE`, and Python files run the
+section's copy. Each new ESPHome release is compiled against the candidate branch
+first. One that builds moves its section up, and one that fails goes on the
+known-broken list with an issue, and the firmware then refuses it with a clear
+message. A push to main is tested the same way, but publishes nothing.
+`release.json` on that branch holds the state. To make a release, tag main
+(`vX.Y.Z`); the workflow sets `fw_version` and `repo_ref` from the tag. For a new ESPHome release that breaks the
+patches, add `patches/<set>/` and a `patch_sets` entry in `releases.json`; for new
+fork commits, a `fork_sets` entry. Local commands are in the scripts' headers, and
+`python -m pytest tests` runs the unit tests.
 
 **Battery.** Read on GPIO6, which needs a hardware change: R78 bridged from pad
 1 to pad 3, so the R2/R11 divider reaches GPIO6 (the camera keeps GPIO1).

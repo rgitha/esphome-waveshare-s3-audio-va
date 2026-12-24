@@ -32,18 +32,11 @@ This **ESPHome firmware** for the **Waveshare ESP32-S3-AUDIO-Board** has several
 **Requirements**
 
 - A current Home Assistant release. Home Assistant 2026.10 or later is recommended; older releases are untested.
-- ESPHome 2026.11 or later, with the firmware release that suits your ESPHome version:
-
-| ESPHome | v1.0.2 | v1.2.0 |
-|---|---|---|
-| 2026.11 | ✅ | ❌ |
-| 2026.12 | ✅ | ✅ |
-
-Use the right-most ✅ in your ESPHome row.
+- ESPHome 2026.12 or later. The firmware follows ESPHome releases by itself (see Updates below).
 
 **Steps**
 
-1. Copy `esphome-va-1.yaml` from the latest release into your ESPHome configuration folder. Give the file the name of the board, for example `kitchen.yaml`.
+1. Copy [examples/esphome-va.yaml](examples/esphome-va.yaml) into your ESPHome configuration folder. Give the file the name of the board, for example `kitchen.yaml`. It is a short file: the firmware itself comes from a package line that points at this repository.
 2. At the top of the file, set `device_name` (lowercase letters, digits and hyphens) and `friendly` (the name shown in Home Assistant). The device name is also the board’s name for calls: `kitchen` becomes KITCHEN and `esphome-va-2` becomes VA2.
 3. Add these entries to your `secrets.yaml`: `wifi_ssid`, `wifi_password` and `api_key_esp32_audio_board`. The key is 32 random bytes in base64; the ESPHome Device Builder makes one automatically for every new device.
 4. Install over USB the first time. Hold the BOOT button while you plug the board into your computer, then choose Install and “Plug into this computer”.
@@ -51,6 +44,19 @@ Use the right-most ✅ in your ESPHome row.
 6. In the board’s device page in Home Assistant, choose the wake words and the voice assistant pipelines.
 
 NOTE: Since the USB port is configured for PC audio, you cannot use it as a serial port. Firmware updates and logs can be done over Wi-Fi. If Wi-Fi fails for any reason, you can still put it into USB upload mode by holding down the BOOT button as you power it on.
+
+**Updates**
+
+The package line never needs changing. Each new ESPHome release is tested against the firmware within a day, and the firmware picks the right code for the ESPHome version that compiles it. ESPHome versions from 2026.12 are supported, up to the last 24 months. To get a new firmware release, install the board again: ESPHome checks for a newer release at most once an hour.
+
+A board keeps running its current firmware whatever happens to ESPHome; these messages only appear when the board is compiled:
+
+- **"The voice assistant firmware supports ESPHome ... This is ESPHome ...":** the ESPHome version compiling the board isn't supported yet, or is too old. Support for a new ESPHome release is usually added within a day; if it hasn't been, check the repository's issues.
+- **"ESPHome ... breaks the voice assistant firmware":** that ESPHome release is known not to work with the firmware yet, and a fix is being worked on. Stay on the ESPHome release the message names until the fix is out.
+
+If your board's YAML is a copy of `esphome-va-1.yaml` from v1.3.0 or earlier, replace it with [examples/esphome-va.yaml](examples/esphome-va.yaml) and copy across `device_name`, `friendly` and any tunables you changed.
+
+To test changes as soon as they're published, start from the YAMLs in [examples/test](examples/test); they fetch from GitHub on every compile.
 
 **Additional setup for Intercom calls -**
 

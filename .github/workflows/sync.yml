@@ -1,0 +1,236 @@
+name: Sync with ESPHome releases
+
+# Keeps the release branch, which the package line in users' YAML points at,
+# in step with ESPHome releases and with the latest release tag.
+#
+# - Daily, on a new v* tag and by hand: builds from the latest v* tag, tests
+#   it against each ESPHome release to test and publishes the release branch.
+# - On a push to main: builds from main and tests it the same way, but
+#   publishes nothing and fails if any compile fails.
+#
+# plan works out what to test (scripts/sync.py); test compiles the example
+# against the candidate release tree with each ESPHome release, in parallel;
+# publish applies the results, raises issues and pushes the release branch.
+# Only a failure needs a person: an issue says what to fix.
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || 'release' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      has_work: ${{ steps.plan.outputs.has_work }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      mode: ${{ steps.source.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Pick the source
+        id: source
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            mode=test
+            ref="$GITHUB_SHA"
+            version="main-${GITHUB_SHA::7}"
+          else
+            mode=release
+            tag="$(git tag -l 'v*' --sort=-v:refname | head -1)"
+            if [ -z "$tag" ]; then
+              echo "No v* tag to build a release from"; exit 1
+            fi
+            ref="$tag"
+            version="${tag#v}"
+          fi
+          git worktree add --detach "$RUNNER_TEMP/source" "$ref"
+          commit="$(git -C "$RUNNER_TEMP/source" rev-parse HEAD)"
+          echo "Building $version from $ref ($commit), mode $mode"
+          {
+            echo "mode=$mode"
+            echo "version=$version"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          echo "$version" > "$RUNNER_TEMP/version.txt"
+          echo "$commit" > "$RUNNER_TEMP/commit.txt"
+
+      - name: Check out the release branch, if it exists
+        run: |
+          if git ls-remote --exit-code --heads origin release > /dev/null; then
+            git fetch --depth 1 origin release
+            git worktree add "$RUNNER_TEMP/release" FETCH_HEAD
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Plan
+        id: plan
+        run: |
+          # Tags before v1.4.0 have no release layout to build from.
+          if [ ! -f "$RUNNER_TEMP/source/releases.json" ]; then
+            echo "The source has no releases.json yet: nothing to build"
+            echo "has_work=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python scripts/sync.py plan --pypi --source "$RUNNER_TEMP/source" \
+            --state "$RUNNER_TEMP/release/release.json" \
+            --out "$RUNNER_TEMP/plan" --github-output "$GITHUB_OUTPUT"
+
+      - name: Build the candidate release tree
+        if: steps.plan.outputs.has_work == 'true'
+        run: |
+          python scripts/build_release.py --source "$RUNNER_TEMP/source" \
+            --state "$RUNNER_TEMP/plan/candidate.json" --out "$RUNNER_TEMP/plan/tree" \
+            --version "${{ steps.source.outputs.version }}" --commit "${{ steps.source.outputs.commit }}"
+          cp "$RUNNER_TEMP/version.txt" "$RUNNER_TEMP/commit.txt" "$RUNNER_TEMP/plan/"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.has_work == 'true'
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.has_work == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: esphome-${{ matrix.version }}
+
+      - name: Install ESPHome ${{ matrix.version }}
+        run: pip install "esphome==${{ matrix.version }}"
+
+      - name: Compile the ${{ matrix.chip }} example
+        id: compile
+        continue-on-error: true
+        run: |
+          python scripts/compile_example.py --tree "$RUNNER_TEMP/plan/tree" \
+            --example "examples/esphome-${{ matrix.chip }}.yaml" --work "$RUNNER_TEMP/compile"
+
+      - name: Record the result
+        run: |
+          mkdir -p "$RUNNER_TEMP/result"
+          echo "${{ steps.compile.outcome }}" > "$RUNNER_TEMP/result/${{ matrix.version }}__${{ matrix.chip }}.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.version }}-${{ matrix.chip }}
+          path: ${{ runner.temp }}/result
+
+      # A push to main publishes nothing, so a failed compile fails the run.
+      - name: Fail a push to main that does not build
+        if: needs.plan.outputs.mode == 'test' && steps.compile.outcome != 'success'
+        run: |
+          echo "ESPHome ${{ matrix.version }} does not build the ${{ matrix.chip }} example from main"
+          exit 1
+
+  publish:
+    needs: [plan, test]
+    if: always() && needs.plan.outputs.has_work == 'true' && needs.plan.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/results
+
+      - name: Check out the source and the release branch
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/source" "$(cat "$RUNNER_TEMP/plan/commit.txt")"
+          if git ls-remote --exit-code --heads origin release > /dev/null; then
+            git worktree add "$RUNNER_TEMP/release" origin/release
+            git -C "$RUNNER_TEMP/release" checkout -B release
+          else
+            git worktree add --detach "$RUNNER_TEMP/release"
+            git -C "$RUNNER_TEMP/release" checkout --orphan release
+            git -C "$RUNNER_TEMP/release" rm -rfq .
+          fi
+
+      - name: Apply the results
+        id: publish
+        run: |
+          python scripts/sync.py publish --plan "$RUNNER_TEMP/plan/plan.json" --results "$RUNNER_TEMP/results" \
+            --state "$RUNNER_TEMP/release/release.json" --out "$RUNNER_TEMP/outcome" --github-output "$GITHUB_OUTPUT"
+
+      - name: Raise issues
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - "$RUNNER_TEMP/outcome/issues.json" <<'PY'
+          import json, os, subprocess, sys
+          for issue in json.load(open(sys.argv[1])):
+              title = issue["title"]
+              found = subprocess.run(
+                  ["gh", "issue", "list", "--state", "open", "--search", f'in:title "{title}"',
+                   "--json", "title", "--jq", ".[].title"],
+                  check=True, capture_output=True, text=True).stdout.splitlines()
+              if title in found:
+                  continue
+              body = issue["body"] + "\n\nWorkflow run: " + os.environ["RUN_URL"]
+              subprocess.run(["gh", "issue", "create", "--title", title, "--body-file", "-"],
+                             input=body, check=True, text=True)
+          PY
+
+      - name: Build and push the release branch
+        if: steps.publish.outputs.publish == 'true'
+        run: |
+          python scripts/build_release.py --source "$RUNNER_TEMP/source" \
+            --state "$RUNNER_TEMP/outcome/state.json" --out "$RUNNER_TEMP/release" \
+            --version "$(cat "$RUNNER_TEMP/plan/version.txt")" --commit "$(cat "$RUNNER_TEMP/plan/commit.txt")"
+          cd "$RUNNER_TEMP/release"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Release $(cat "$RUNNER_TEMP/plan/version.txt") for $(date -u +%F)" || { echo "No changes"; exit 0; }
+          git push origin release

@@ -1,0 +1,14 @@
+{
+  "first": "2026.12.0",
+  "window_months": 24,
+  "patch_sets": {
+    "2026.12.0": "."
+  },
+  "fork_sets": {
+    "2026.12.0": {
+      "esphome-audio-stack": "75b71694adec77ba779d3af0029ec2887db60978",
+      "esphome-adaptive-volume": "faa22f432bba08de921d2258cf02de9e8ed226e5",
+      "esphome-voip-stack": "87ad439f5678282d1400044f0798dece7207a242"
+    }
+  }
+}

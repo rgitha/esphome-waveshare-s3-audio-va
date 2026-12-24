@@ -3,16 +3,20 @@
 # Based on github.com/sw3Dan/waveshare-s2-audio_esphome_voice.
 # Repository: github.com/rgitha/esphome-waveshare-s3-audio-va
 #
-# - Needs ESPHome 2026.12.0 or later and a secrets.yaml with wifi_ssid,
-#   wifi_password and api_key_esp32_audio_board.
-# - Tunables are at the top of substitutions; hardware and code constants
-#   at its end.
+# The firmware package. A device's own YAML includes it and sets its name, the
+# Wi-Fi and API secrets and any tunable it changes (examples/esphome-va.yaml).
+# The release branch carries the built package (va.yaml), which picks the code
+# for the ESPHome version compiling it; this source copy also works on its own,
+# from a branch or commit, for testing (examples/test).
+# - Tunables are at the top of substitutions; a device's YAML can override any
+#   of them. Hardware and code constants are at its end.
 # - How it works: docs/design.md.
 # ==============================================================================
 
 substitutions:
-  device_name: esphome-va-1
-  friendly: "Voice Assistant 1"
+  # Set in the device's own YAML
+  device_name: esphome-va
+  friendly: "Voice Assistant"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
   fw_version: "1.3.0"
@@ -54,9 +58,9 @@ substitutions:
 
   # ---- Files ----------------------------------------------------------------
 
-  # Files in this repository (sounds/, models/, components/), pinned to the release tag.
-  # After changing one of them, push it and set repo_ref to that commit or a new tag.
-  repo_ref: v1.3.0
+  # Files in this repository (sounds/, models/, components/). The release build pins
+  # them to the release's commit; when testing from a branch, set repo_ref to it.
+  repo_ref: main
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models
@@ -156,10 +160,7 @@ esp32:
   flash_size: 16MB
   toolchain: esp-idf
   framework:
-    type: esp-idf
-    # Pinned to ESPHome 2026.12's recommended ESP-IDF, so builds stay the same when
-    # ESPHome moves "recommended" again.
-    version: 6.1.1
+    type: esp-idf  # ESPHome's recommended ESP-IDF version (6.1.1 for ESPHome 2026.12)
     advanced:
       compiler_optimization: PERF # AFE + wake word are CPU heavy
     sdkconfig_options:
@@ -204,8 +205,6 @@ network:
 wifi:
   id: wifi_id
   fast_connect: ${hidden_ssid}
-  ssid: !secret wifi_ssid
-  password: !secret wifi_password
   power_save_mode: none  # Disable power saving for better performance
   reboot_timeout: 10min  # Prevent unnecessary reboots
   on_connect:
@@ -285,8 +284,6 @@ api:
   on_client_disconnected:
     - script.execute: control_leds
 
-  encryption:
-    key: !secret api_key_esp32_audio_board
 
 ota:
   - platform: esphome
@@ -666,6 +663,9 @@ light:
           width: 7
 
 external_components:
+  # The release build replaces this list with the components on the release branch,
+  # where each fork comes from the commit releases.json lists for the ESPHome version.
+  # Keep the fork commits here the same as releases.json's newest fork set (a test checks).
   # Fork of n-IA-hane/esphome-audio-stack: v2026.11.0 plus Espressif's GMF AI Audio
   # 1.2.0 and ESP-SR 2.6.2 from the component registry (instead of the
   # n-IA-hane/esp-gmf fork), the output boost (set_output_boost_db), and the AFE
