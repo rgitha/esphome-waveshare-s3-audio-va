@@ -1,0 +1,23 @@
+# Same as examples/esphome-va.yaml, kept here under its old name so links to this
+# file keep working.
+# Voice assistant for the Waveshare ESP32-S3-AUDIO-Board: one device's YAML.
+# Copy it, give it the board's name (for example kitchen.yaml) and set the two
+# names below. The package line never needs changing: the firmware follows
+# ESPHome releases by itself.
+
+substitutions:
+  device_name: esphome-va-1      # lowercase letters, digits and hyphens; also the name for calls
+  friendly: "Voice Assistant 1"  # the name shown in Home Assistant
+  # Any tunable at the top of the package's substitutions can be set here too, for example:
+  # music_boost_db: "3"
+
+packages:
+  va: github://rgitha/esphome-waveshare-s3-audio-va/va.yaml@release
+
+api:
+  encryption:
+    key: !secret api_key_esp32_audio_board
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password

@@ -6,6 +6,7 @@ ESPHome Home Assistant voice satellite for the Waveshare ESP32-S3-AUDIO-Board.
 |---|---|
 | `package/va.yaml` | The firmware package: everything but a device's names and secrets |
 | `examples/` | A device's YAML, and test YAMLs that fetch on every compile |
+| `esphome-va-1.yaml` | A copy of `examples/esphome-va.yaml` under the old file name, so older links keep working |
 | `releases.json` | The first supported ESPHome release, the patch sets and the fork sets |
 | `scripts/`, `tests/` | The release workflow's scripts and their unit tests |
 | `sounds/` | Chimes made by `make_chimes.py`, and Voice PE sounds |
