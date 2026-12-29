@@ -1,4 +1,4 @@
-# Built by the release workflow from version 1.4.0 (e703c87), 2026-12-24.
+# Built by the release workflow from version 1.4.0 (e703c87), 2026-12-29.
 # Use it from a device's own YAML (examples/esphome-va.yaml on the main branch):
 #   packages:
 #     va: github://rgitha/esphome-waveshare-s3-audio-va/va.yaml@release
