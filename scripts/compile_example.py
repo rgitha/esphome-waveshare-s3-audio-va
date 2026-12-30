@@ -8,8 +8,9 @@ Adapted from rgitha/esphome-bluetooth-multi-proxy (scripts/compile_example.py).
 Points the example's package line at the tree's va.yaml, with the tree's
 components as a local external component, and writes throwaway secrets. After
 the build it checks:
-- the generated project manifest replaces esp-nn with the rgitha/esp-nn fork
-  (micro_wake_word needs it, and adds it from its Python);
+- the generated project manifest replaces esp-nn everywhere with the commit
+  micro_wake_word pins (it adds the override from its Python), and the built sdkconfig
+  has CONFIG_NN_PER_TASK_SCRATCH on (full compile only);
 - every sdkconfig option the package sets is in the built sdkconfig with that
   value (ESP-IDF ignores an option it no longer knows, with only a warning).
 With --generate-only it runs `esphome compile --only-generate` and the first
@@ -67,8 +68,9 @@ def check_esp_nn(build: Path) -> list[str]:
     if not manifest.is_file():
         return [f"{manifest} is missing"]
     text = manifest.read_text()
-    if "overrides:" not in text or "rgitha/esp-nn" not in text:
-        return ["the project manifest doesn't replace esp-nn with the rgitha/esp-nn fork"]
+    found = re.search(r"git:\s*\S*github\.com/espressif/esp-nn\S*\s+version:\s*['\"]?([0-9a-f]{40})", text)
+    if "overrides:" not in text or not found:
+        return ["the project manifest doesn't override esp-nn with an espressif/esp-nn commit"]
     return []
 
 
@@ -103,7 +105,7 @@ def main() -> int:
     build = args.work / ".esphome" / "build" / DEVICE
     problems = check_esp_nn(build)
     if not args.generate_only:
-        problems += check_sdkconfig(build, package_sdkconfig(tree))
+        problems += check_sdkconfig(build, {**package_sdkconfig(tree), "CONFIG_NN_PER_TASK_SCRATCH": "y"})
     for p in problems:
         print(f"check failed: {p}")
     if not problems:

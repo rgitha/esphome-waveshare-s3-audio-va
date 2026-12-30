@@ -678,7 +678,7 @@ external_components:
   # repository's components/ at repo_ref
   # and micro_wake_word from ESPHome 2026.12.2, patched for several instances (wake
   # word on each BSS stream) with per-instance task_core and task_priority. It uses
-  # esp-nn from the rgitha/esp-nn fork (no inference lock).
+  # esp-nn from upstream with per-task scratch buffers on (no inference lock).
   - source: github://rgitha/esphome-waveshare-s3-audio-va@${repo_ref}
     components: [voice_assistant, micro_wake_word, usb_audio]
   # Intercom: VoIP Stack (SIP calls, RTP audio, board to board) by n-IA-hane, from our
