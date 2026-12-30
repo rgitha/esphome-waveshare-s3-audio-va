@@ -8,7 +8,7 @@ import re as _va_re
 
 from esphome.const import __version__ as _va_esphome_version
 
-_VA_SECTIONS = [((2026, 12, 0), '_sections/70153c3578/__init__.py.src')]  # (start code, source file or None), oldest first
+_VA_SECTIONS = [((2026, 12, 0), '_sections/272700574d/__init__.py.src')]  # (start code, source file or None), oldest first
 _VA_KNOWN_BROKEN = {}  # release: last good release
 _VA_FIRST = '2026.12'
 _VA_LAST = '2026.12'

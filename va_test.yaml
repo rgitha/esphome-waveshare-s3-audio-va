@@ -21,7 +21,7 @@ substitutions:
   friendly: "Voice Assistant"
   # Firmware version, shown in HA (device info) and the ESPHome dashboard.
   # Semantic version: major.minor.patch
-  fw_version: "1.4.0"
+  fw_version: "1.4.1"
 
   # ---- Tunables -------------------------------------------------------------
 
@@ -62,7 +62,7 @@ substitutions:
 
   # Files in this repository (sounds/, models/, components/). The release build pins
   # them to the release's commit; when testing from a branch, set repo_ref to it.
-  repo_ref: e703c873808768cc5526043f18b271697e787617
+  repo_ref: 875e4c5bed1e439af61ff910350fd187d206a2f2
   repo_url: https://github.com/rgitha/esphome-waveshare-s3-audio-va/raw/${repo_ref}
   sounds_url: ${repo_url}/sounds
   # microWakeWord models (hey_jarvis, vad), pinned to a commit of esphome/micro-wake-word-models

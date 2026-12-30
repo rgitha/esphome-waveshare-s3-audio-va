@@ -1,6 +1,6 @@
 # Voice assistant firmware for the Waveshare ESP32-S3-AUDIO-Board: release branch
 
-Version 1.4.0 (e703c87), built 2026-12-29. Built automatically; see the main branch for how to use it:
+Version 1.4.1 (875e4c5), built 2026-12-30. Built automatically; see the main branch for how to use it:
 https://github.com/rgitha/esphome-waveshare-s3-audio-va
 
 Supported ESPHome version: **2026.12**.

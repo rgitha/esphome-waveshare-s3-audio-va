@@ -41,7 +41,7 @@ CODEOWNERS = ["@kahrendt", "@jesserockz"]
 # Local changes (rgitha/esphome-waveshare-s3-audio-va, branch dual-mww): allow more
 # than one instance, so wake words can run on each separated (BSS) stream (each
 # instance needs its own id and its own model ids; task names mww, mww2, mww3...).
-# esp-nn from the rgitha/esp-nn fork (per-task scratch buffers), so instances run
+# esp-nn from upstream master with per-task scratch buffers on, so instances run
 # their models in parallel without an inference lock. For testing: on_vad_blocked
 # trigger, and per model the recent peak probability and when it last fired or was
 # vetoed. task_core and task_priority: core and FreeRTOS priority of the inference
@@ -567,11 +567,13 @@ FINAL_VALIDATE_SCHEMA = cv.All(
 )
 
 
-ESP_NN_REPO = "https://github.com/rgitha/esp-nn.git"  # local change
-ESP_NN_REF = "dc9d0781f12c729fd0659a4aa537645491e7caba"  # tag v1.5.0-per-task-scratch
+# Local change: esp-nn master at the merge of per-task scratch buffers (espressif/esp-nn
+# PR 83), until an esp-nn release includes them.
+ESP_NN_REPO = "https://github.com/espressif/esp-nn.git"
+ESP_NN_REF = "d365a5495239fff355dbd46b03fce672f9d8ac53"
 
 
-def _use_esp_nn_fork_everywhere() -> None:
+def _use_esp_nn_everywhere() -> None:
     """Local change: add an "overrides" entry for espressif/esp-nn to src/idf_component.yml.
 
     ESPHome's add_idf_component() only writes a direct dependency, and the IDF component
@@ -634,13 +636,14 @@ async def to_code(config):
         cg.add(var.set_task_priority(config[CONF_TASK_PRIORITY]))
 
     esp32.add_idf_component(name="espressif/esp-tflite-micro", ref="1.4.1")
-    # Local change: esp-nn 1.5.0 with per-task scratch buffers (branch per-task-scratch of
-    # the rgitha/esp-nn fork), pinned by commit. The direct dependency alone is not
-    # enough: esp-tflite-micro asks for espressif/esp-nn itself and got the registry
-    # copy, so an "overrides" entry in the project manifest replaces it everywhere
-    # (see _use_esp_nn_fork_everywhere). The build stops if another esp-nn is used.
+    # Local change: esp-nn with per-task scratch buffers (CONFIG_NN_PER_TASK_SCRATCH, off by
+    # default), pinned by commit. The direct dependency alone is not enough:
+    # esp-tflite-micro asks for espressif/esp-nn itself and got the registry copy, so an
+    # "overrides" entry in the project manifest replaces it everywhere (see
+    # _use_esp_nn_everywhere). The build stops if the option is off.
     esp32.add_idf_component(name="espressif/esp-nn", repo=ESP_NN_REPO, ref=ESP_NN_REF)
-    _use_esp_nn_fork_everywhere()
+    _use_esp_nn_everywhere()
+    esp32.add_idf_sdkconfig_option("CONFIG_NN_PER_TASK_SCRATCH", True)
 
     esp32.add_idf_component(name="esphome/esp-micro-speech-features", ref="1.2.3")
 
